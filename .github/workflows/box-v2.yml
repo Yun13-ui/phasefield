@@ -1,0 +1,104 @@
+name: pf-box-v2
+
+# v2 after the first 3-D sweep:
+#  - cevery was 150 (7.5 time units) while the nutrient relaxes in 0.8 =>
+#    a sawtooth drove a 3000-tick limit cycle at N=64 and noise at N=192.
+#    v2 uses cevery=40 (2 time units) everywhere.
+#  - ctol tightened to 1e-4 (answer was identical 1e-3..1e-6 in 1-D tests).
+#  - runs are longer: the N=192 state was still drifting at t=600.
+#  - --parts is written so fragmentation (ncomp>1) is visible.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticks:
+        description: "ticks (dt=0.05 => 20 ticks per time unit)"
+        default: "16000"
+  push:
+    branches: [main]
+
+env:
+  DT: "0.05"
+  DTICKS: ${{ github.event.inputs.ticks || '16000' }}
+  CEVERY: "40"
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - name: 400-tick smoke
+        run: |
+          set -euo pipefail
+          ./pf run --N 32 --nf 1 --ticks 400 --every 200 \
+            --nseed 1 --radius 6 --jitter 0 --rng 1 \
+            --dt 0.05 --M 1 --kappa 2 --lam 16 --cth 0.45 --c0 0.52 \
+            --D 500 --gamma 4 --ksrc 1.25 --Km 0 \
+            --chemo 1 --preequil 1 --cmode 2 --cevery 40 \
+            --csweeps 2000 --ctol 1e-4 --mincells 20 --maxkept 4 \
+            --csv smoke.csv --parts smoke_parts.csv
+
+  box:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        N: [128, 192, 256]
+        seedR: [8, 24]
+        exclude:
+          - N: 256
+            seedR: 24
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - name: run N=${{ matrix.N }} seedR=${{ matrix.seedR }}
+        run: |
+          set -euo pipefail
+          tag="v2_N${{ matrix.N }}_r${{ matrix.seedR }}"
+          ./pf run --N ${{ matrix.N }} --nf 1 --ticks "$DTICKS" --every 2000 \
+            --nseed 1 --radius ${{ matrix.seedR }} --jitter 0 --rng 1 \
+            --dt "$DT" --M 1 --kappa 2 --lam 16 --cth 0.45 --c0 0.52 \
+            --D 500 --gamma 4 --ksrc 1.25 --Km 0 \
+            --chemo 1 --preequil 1 --cmode 2 --cevery "$CEVERY" \
+            --csweeps 2000 --ctol 1e-4 --mincells 20 --maxkept 4 \
+            --csv "${tag}.csv" --parts "${tag}_parts.csv" 2>&1 | tee "${tag}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2-N${{ matrix.N }}-r${{ matrix.seedR }}
+          path: v2_N${{ matrix.N }}_r${{ matrix.seedR }}*
+
+  # does the answer depend on how often the nutrient is re-solved?
+  cevery:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        cevery: [20, 40, 80]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - name: run cevery=${{ matrix.cevery }}
+        run: |
+          set -euo pipefail
+          tag="ce_N128_${{ matrix.cevery }}"
+          ./pf run --N 128 --nf 1 --ticks "$DTICKS" --every 2000 \
+            --nseed 1 --radius 8 --jitter 0 --rng 1 \
+            --dt "$DT" --M 1 --kappa 2 --lam 16 --cth 0.45 --c0 0.52 \
+            --D 500 --gamma 4 --ksrc 1.25 --Km 0 \
+            --chemo 1 --preequil 1 --cmode 2 --cevery ${{ matrix.cevery }} \
+            --csweeps 2000 --ctol 1e-4 --mincells 20 --maxkept 4 \
+            --csv "${tag}.csv" --parts "${tag}_parts.csv" 2>&1 | tee "${tag}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ce-${{ matrix.cevery }}
+          path: ce_N128_${{ matrix.cevery }}*
