@@ -1,0 +1,143 @@
+name: pf-box-v3
+
+# v2 verdict: the cevery=150 sawtooth was the whole story.
+#   * cevery 20/40/80 now agree to 4 digits, ncomp=1 everywhere (no fragmentation)
+#   * two seeds (R0=8, 24) agree to 0.2%
+#   * box dependence shrank to 1%: R = 20.22 (N=128) / 20.07 (192) / 20.00 (256)
+#   * rg/R = 0.7746 = sqrt(3/5) exactly => the droplet is a perfect sphere
+#
+# v3 attacks the two things still unexplained:
+#   A) the lambda scan from v1 was taken with the bad cevery, so redo it.
+#   B) 3-D sits ~5% above the 1-D radial answer (20.0 vs 19.02).  Suspect:
+#      with dx=1 and w=sqrt(2*kappa)=2 the interface is only ~2 cells wide,
+#      vs 4 cells in the 1-D runs (dr=0.5).  Widen it: kappa=4 (w=2.83) and
+#      kappa=8 (w=4) and see whether 3-D walks toward the 1-D value.
+#      Widening kappa forces a smaller dt: dt ~ 0.4/(6k+2+2lam).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - name: 400-tick smoke
+        run: |
+          set -euo pipefail
+          ./pf run --N 32 --nf 1 --ticks 400 --every 200 \
+            --nseed 1 --radius 6 --jitter 0 --rng 1 \
+            --dt 0.05 --M 1 --kappa 2 --lam 16 --cth 0.45 --c0 0.52 \
+            --D 500 --gamma 4 --ksrc 1.25 --Km 0 \
+            --chemo 1 --preequil 1 --cmode 2 --cevery 40 \
+            --csweeps 2000 --ctol 1e-4 --mincells 20 --maxkept 4 \
+            --csv smoke.csv
+
+  # A) lambda scan, now with cevery=40
+  lam:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        lam: [14, 16, 18, 20]
+        seedR: [8, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - run: |
+          set -euo pipefail
+          tag="v3_N192_lam${{ matrix.lam }}_r${{ matrix.seedR }}"
+          ./pf run --N 192 --nf 1 --ticks 16000 --every 2000 \
+            --nseed 1 --radius ${{ matrix.seedR }} --jitter 0 --rng 1 \
+            --dt 0.05 --M 1 --kappa 2 --lam ${{ matrix.lam }} --cth 0.45 --c0 0.52 \
+            --D 500 --gamma 4 --ksrc 1.25 --Km 0 \
+            --chemo 1 --preequil 1 --cmode 2 --cevery 40 \
+            --csweeps 2000 --ctol 1e-4 --mincells 20 --maxkept 4 \
+            --csv "${tag}.csv" --parts "${tag}_parts.csv" 2>&1 | tee "${tag}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lam${{ matrix.lam }}-r${{ matrix.seedR }}
+          path: v3_N192_lam${{ matrix.lam }}_r${{ matrix.seedR }}*
+
+  # B) interface resolution: wider interface, smaller dt
+  kap:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - kap: 4
+            dt: 0.005
+            ticks: 80000
+            seedR: 10
+          - kap: 4
+            dt: 0.005
+            ticks: 80000
+            seedR: 18
+          - kap: 8
+            dt: 0.0025
+            ticks: 160000
+            seedR: 10
+          - kap: 8
+            dt: 0.0025
+            ticks: 160000
+            seedR: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - run: |
+          set -euo pipefail
+          tag="v3_kap${{ matrix.kap }}_r${{ matrix.seedR }}"
+          ./pf run --N 192 --nf 1 --ticks ${{ matrix.ticks }} --every 10000 \
+            --nseed 1 --radius ${{ matrix.seedR }} --jitter 0 --rng 1 \
+            --dt ${{ matrix.dt }} --M 1 --kappa ${{ matrix.kap }} --lam 16 --cth 0.45 --c0 0.52 \
+            --D 500 --gamma 4 --ksrc 1.25 --Km 0 \
+            --chemo 1 --preequil 1 --cmode 2 --cevery 40 \
+            --csweeps 2000 --ctol 1e-4 --mincells 20 --maxkept 4 \
+            --csv "${tag}.csv" --parts "${tag}_parts.csv" 2>&1 | tee "${tag}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kap${{ matrix.kap }}-r${{ matrix.seedR }}
+          path: v3_kap${{ matrix.kap }}_r${{ matrix.seedR }}*
+
+  # C) how close to threshold are we?  c0 up = stronger drive, bigger droplet
+  c0:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        c0: ["0.53", "0.54"]
+        seedR: [8, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - run: |
+          set -euo pipefail
+          tag="v3_c0${{ matrix.c0 }}_r${{ matrix.seedR }}"
+          ./pf run --N 192 --nf 1 --ticks 16000 --every 2000 \
+            --nseed 1 --radius ${{ matrix.seedR }} --jitter 0 --rng 1 \
+            --dt 0.05 --M 1 --kappa 2 --lam 16 --cth 0.45 --c0 ${{ matrix.c0 }} \
+            --D 500 --gamma 4 --ksrc 1.25 --Km 0 \
+            --chemo 1 --preequil 1 --cmode 2 --cevery 40 \
+            --csweeps 2000 --ctol 1e-4 --mincells 20 --maxkept 4 \
+            --csv "${tag}.csv" --parts "${tag}_parts.csv" 2>&1 | tee "${tag}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c0-${{ matrix.c0 }}-r${{ matrix.seedR }}
+          path: v3_c0${{ matrix.c0 }}_r${{ matrix.seedR }}*
