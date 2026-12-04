@@ -15,14 +15,35 @@ static void *xalloc(size_t n) {
     return p;
 }
 
-/* phi: zero flux. c: Dirichlet bath at c0 (ghost = 2 c0 - interior). */
+/* phi: zero flux (legacy) or pinned to -1 (chemostat, non-wetting).
+ * c: Dirichlet bath at c0 (legacy) or zero flux (chemostat). */
 static void pf_boundary(PF *pf) {
     const int S = pf->S, N = pf->N, NF = pf->NF;
     const size_t s2 = (size_t)S * S;
     const double c0 = pf->c0;
+    const int chemo = pf->chemo;
 
     for (int f = 0; f < NF; f++) {
         double *p = pf->phi + (size_t)f * s2 * S;
+        if (chemo) {
+            /* non-wetting wall: phi = -1 in the ghost layer */
+            for (int y = 0; y < S; y++)
+            for (int x = 0; x < S; x++) {
+                p[idx(pf, x, y, 0)]     = -1.0;
+                p[idx(pf, x, y, N + 1)] = -1.0;
+            }
+            for (int z = 0; z < S; z++)
+            for (int x = 0; x < S; x++) {
+                p[idx(pf, x, 0, z)]     = -1.0;
+                p[idx(pf, x, N + 1, z)] = -1.0;
+            }
+            for (int z = 0; z < S; z++)
+            for (int y = 0; y < S; y++) {
+                p[idx(pf, 0, y, z)]     = -1.0;
+                p[idx(pf, N + 1, y, z)] = -1.0;
+            }
+            continue;
+        }
         for (int y = 0; y < S; y++)
         for (int x = 0; x < S; x++) {
             p[idx(pf, x, y, 0)]     = p[idx(pf, x, y, 1)];
@@ -41,6 +62,24 @@ static void pf_boundary(PF *pf) {
     }
 
     double *c = pf->c;
+    if (chemo) {
+        for (int y = 0; y < S; y++)
+        for (int x = 0; x < S; x++) {
+            c[idx(pf, x, y, 0)]     = c[idx(pf, x, y, 1)];
+            c[idx(pf, x, y, N + 1)] = c[idx(pf, x, y, N)];
+        }
+        for (int z = 0; z < S; z++)
+        for (int x = 0; x < S; x++) {
+            c[idx(pf, x, 0, z)]     = c[idx(pf, x, 1, z)];
+            c[idx(pf, x, N + 1, z)] = c[idx(pf, x, N, z)];
+        }
+        for (int z = 0; z < S; z++)
+        for (int y = 0; y < S; y++) {
+            c[idx(pf, 0, y, z)]     = c[idx(pf, 1, y, z)];
+            c[idx(pf, N + 1, y, z)] = c[idx(pf, N, y, z)];
+        }
+        return;
+    }
     for (int y = 0; y < S; y++)
     for (int x = 0; x < S; x++) {
         c[idx(pf, x, y, 0)]     = 2.0 * c0 - c[idx(pf, x, y, 1)];
@@ -64,6 +103,24 @@ static void pf_boundary_c(PF *pf) {
     const int N = pf->N, S = pf->S;
     const double c0 = pf->c0;
     double *c = pf->c;
+    if (pf->chemo) {
+        for (int y = 0; y < S; y++)
+        for (int x = 0; x < S; x++) {
+            c[idx(pf, x, y, 0)]     = c[idx(pf, x, y, 1)];
+            c[idx(pf, x, y, N + 1)] = c[idx(pf, x, y, N)];
+        }
+        for (int z = 0; z < S; z++)
+        for (int x = 0; x < S; x++) {
+            c[idx(pf, x, 0, z)]     = c[idx(pf, x, 1, z)];
+            c[idx(pf, x, N + 1, z)] = c[idx(pf, x, N, z)];
+        }
+        for (int z = 0; z < S; z++)
+        for (int y = 0; y < S; y++) {
+            c[idx(pf, 0, y, z)]     = c[idx(pf, 1, y, z)];
+            c[idx(pf, N + 1, y, z)] = c[idx(pf, N, y, z)];
+        }
+        return;
+    }
     for (int y = 0; y < S; y++)
     for (int x = 0; x < S; x++) {
         c[idx(pf, x, y, 0)]     = 2.0 * c0 - c[idx(pf, x, y, 1)];
@@ -93,6 +150,12 @@ PF *pf_new(int N, int NF) {
     pf->ifd = xalloc(sizeof(double) * s3);
     pf->mask = xalloc(s3);
     pf->stack = xalloc(sizeof(int32_t) * s3);
+    pf->cg_r = xalloc(sizeof(double) * s3);
+    pf->cg_p = xalloc(sizeof(double) * s3);
+    pf->cg_ap = xalloc(sizeof(double) * s3);
+    pf->cg_d  = xalloc(sizeof(double) * s3);
+    pf->cg_b  = xalloc(sizeof(double) * s3);
+    pf->cg_id = xalloc(sizeof(double) * s3);
     pf_defaults(pf);
     pf_reset(pf);
     return pf;
@@ -103,6 +166,8 @@ void pf_free(PF *pf) {
     free(pf->phi); free(pf->lap); free(pf->c); free(pf->cn);
     free(pf->pk); free(pf->ifd);
     free(pf->mask); free(pf->stack);
+    free(pf->cg_r); free(pf->cg_p); free(pf->cg_ap);
+    free(pf->cg_d); free(pf->cg_b); free(pf->cg_id);
     free(pf);
 }
 
@@ -117,11 +182,18 @@ void pf_defaults(PF *pf) {
     pf->ksrc = 0.0;
     pf->Km = 0.0;
     pf->c0 = 1.0;
+    pf->chemo = 0;
     pf->vcon = 0;
     pf->v0 = 0.05;
     pf->eta = 0.0;
     pf->eta_tau = 100.0;
     pf->vsum = 0.0;
+    pf->cmode = 0;
+    pf->csweeps = 400;
+    pf->ctol = 1e-9;
+    pf->cevery = 40;
+    pf->last_sweeps = 0;
+    pf->last_resid = 0.0;
     pf->tick = 0;
 }
 
@@ -215,6 +287,332 @@ static void pf_prepare(PF *pf) {
     pf->vsum = vsum / ((double)N * N * N);
 }
 
+/* Radially symmetric pre-equilibration of the nutrient field.
+ *
+ * The phi field is held fixed and the steady state
+ *
+ *   0 = D lap(c) - gamma s(r) c + ksrc (c0 - c)
+ *
+ * is solved exactly (tridiagonal, spherical geometry, zero flux at both
+ * ends) on a radial grid built by azimuthally averaging the interface
+ * density around the box centre.  The result is interpolated back onto
+ * the 3D grid.
+ *
+ * Why this matters: the interface moves at |v| ~ 1 while the nutrient
+ * field relaxes on 1/ksrc ~ 40.  Starting from a uniform c = c0 lets the
+ * vesicle run away before the depletion layer has formed, which reads as
+ * a spurious "grows to fill the box".
+ */
+void pf_preequilibrate_c(PF *pf) {
+    const int N = pf->N, S = pf->S;
+    const double D = pf->D, gam = pf->gamma, ksrc = pf->ksrc, c0 = pf->c0;
+    const double dx = 1.0;
+    const int Nr = N / 2 + 1;
+    const double cx = 0.5 * (N + 1), cy = cx, cz = cx;
+
+    double *srad = calloc((size_t)Nr + 1, sizeof(double));
+    double *cnt  = calloc((size_t)Nr + 1, sizeof(double));
+    if (!srad || !cnt) { fprintf(stderr, "oom\n"); exit(1); }
+
+    for (int z = 1; z <= N; z++)
+    for (int y = 1; y <= N; y++)
+    for (int x = 1; x <= N; x++) {
+        double rx = x - cx, ry = y - cy, rz = z - cz;
+        double r = sqrt(rx*rx + ry*ry + rz*rz);
+        int j = (int)(r / dx + 0.5);
+        if (j > Nr) j = Nr;
+        srad[j] += pf->ifd[idx(pf, x, y, z)];
+        cnt[j]  += 1.0;
+    }
+    for (int j = 0; j <= Nr; j++)
+        if (cnt[j] > 0.0) srad[j] /= cnt[j];
+
+    /* tridiagonal solve for the radial profile */
+    double *ra = calloc((size_t)Nr + 1, sizeof(double));
+    double *rb = calloc((size_t)Nr + 1, sizeof(double));
+    double *rc = calloc((size_t)Nr + 1, sizeof(double));
+    double *rd = calloc((size_t)Nr + 1, sizeof(double));
+    double *rx = calloc((size_t)Nr + 1, sizeof(double));
+    if (!ra || !rb || !rc || !rd || !rx) { fprintf(stderr, "oom\n"); exit(1); }
+
+    const double A = 1.0 / (dx * dx);
+    for (int i = 0; i <= Nr; i++) {
+        double al = D * A, aw, ae;
+        if (i == 0)            { aw = 0.0;                     ae = al * 6.0; }
+        else if (i == Nr)      { aw = al * pow((i - 0.5) / i, 2); ae = 0.0; }
+        else                   { aw = al * pow((i - 0.5) / i, 2);
+                                 ae = al * pow((i + 0.5) / i, 2); }
+        ra[i] = -aw;
+        rc[i] = -ae;
+        rb[i] = aw + ae + gam * srad[i] + ksrc;
+        rd[i] = ksrc * c0;
+    }
+    for (int i = 1; i <= Nr; i++) {
+        double m = ra[i] / rb[i-1];
+        rb[i] -= m * rc[i-1];
+        rd[i] -= m * rd[i-1];
+    }
+    rx[Nr] = rd[Nr] / rb[Nr];
+    for (int i = Nr - 1; i >= 0; i--) rx[i] = (rd[i] - rc[i] * rx[i+1]) / rb[i];
+
+    for (int z = 1; z <= N; z++)
+    for (int y = 1; y <= N; y++)
+    for (int x = 1; x <= N; x++) {
+        double rx0 = x - cx, ry0 = y - cy, rz0 = z - cz;
+        double r = sqrt(rx0*rx0 + ry0*ry0 + rz0*rz0) / dx;
+        int j = (int)r;
+        double t = r - j;
+        if (j >= Nr) { j = Nr - 1; t = 1.0; }
+        pf->c[idx(pf, x, y, z)] = rx[j] * (1.0 - t) + rx[j+1] * t;
+    }
+    pf_boundary(pf);
+
+    free(srad); free(cnt);
+    free(ra); free(rb); free(rc); free(rd); free(rx);
+}
+
+/* ------------------------------------------------------------------
+ * Nutrient linear solver
+ *
+ * On the N^3 interior cells the discrete steady/backward-Euler operator
+ * for c is the 7-point stencil
+ *
+ *   (A x)_i = (alpha + gam*s_i + ksrc) x_i - D * sum_{6 faces} x_nb
+ *
+ * Ghost faces are folded into the diagonal so that A stays symmetric:
+ *   zero-flux (chemostat): ghost = x_i   -> -D on the diagonal
+ *   Dirichlet (legacy)   : ghost = 2c0-x_i -> -D on the diagonal and
+ *                            +2 D c0 on the right-hand side.
+ * A is SPD, so Jacobi-preconditioned conjugate gradients applies.
+ * ------------------------------------------------------------------ */
+
+static void pf_c_diag_rhs(PF *pf, double alpha, const double *cold,
+                          double *diag, double *b)
+{
+    const int N = pf->N, S = pf->S;
+    const double D = pf->D, gam = pf->gamma, ksrc = pf->ksrc, c0 = pf->c0;
+    const int chemo = pf->chemo;
+    for (int z = 1; z <= N; z++)
+    for (int y = 1; y <= N; y++) {
+        size_t row = ((size_t)z * S + y) * S;
+        int gz = (z == 1 || z == N);
+        int gy = (y == 1 || y == N);
+        for (int x = 1; x <= N; x++) {
+            size_t i = row + x;
+            int nghost = ((x == 1 || x == N) ? 1 : 0) + gy + gz;
+            /* Base stencil: A_ii = alpha + gam s + ksrc + 6D, A_i,nb = -D.
+             * A ghost face is not an unknown, so it is folded in:
+             *   zero-flux  c_ghost = c_i      -> A_ii -= D
+             *   Dirichlet  c_ghost = 2c0 - c_i -> A_ii += D, rhs += 2D c0
+             * The matvec only sums the (6-nghost) interior neighbours. */
+            double base = alpha + gam * pf->ifd[i] + ksrc;
+            double dd = base + 6.0 * D + (chemo ? -D : D) * (double)nghost;
+            diag[i] = dd;
+            b[i] = alpha * cold[i] + ksrc * c0
+                 + (chemo ? 0.0 : 2.0 * D * c0 * (double)nghost);
+        }
+    }
+}
+
+static void pf_c_matvec(const PF *pf, const double *x, double *y,
+                        const double *diag)
+{
+    const int N = pf->N, S = pf->S;
+    const size_t s2 = (size_t)S * S;
+    const double D = pf->D;
+    #pragma omp parallel for schedule(static)
+    for (int z = 1; z <= N; z++)
+    for (int y0 = 1; y0 <= N; y0++) {
+        size_t row = ((size_t)z * S + y0) * S;
+        for (int x0 = 1; x0 <= N; x0++) {
+            size_t i = row + x0;
+            double sum = 0.0;
+            if (x0 > 1) sum += x[i-1];
+            if (x0 < N) sum += x[i+1];
+            if (y0 > 1) sum += x[i-S];
+            if (y0 < N) sum += x[i+S];
+            if (z  > 1) sum += x[i-s2];
+            if (z  < N) sum += x[i+s2];
+            y[i] = diag[i] * x[i] - D * sum;
+        }
+    }
+}
+
+/* Jacobi-preconditioned CG.  x is the initial guess and the result. */
+static int pf_c_cg(PF *pf, const double *diag, const double *b,
+                   double *x, int maxit, double tol)
+{
+    const int N = pf->N, S = pf->S;
+    const size_t s2 = (size_t)S * S;
+    double *r = pf->cg_r, *pp = pf->cg_p, *ap = pf->cg_ap, *zz = pf->cg_d;
+    double b2 = 0.0, r2 = 0.0, rz = 0.0;
+
+    #pragma omp parallel for schedule(static) reduction(+:b2)
+    for (int z = 1; z <= N; z++)
+    for (int y0 = 1; y0 <= N; y0++) {
+        size_t row = ((size_t)z * S + y0) * S;
+        for (int x0 = 1; x0 <= N; x0++) {
+            size_t i = row + x0;
+            b2 += b[i] * b[i];
+            r[i] = 0.0; pp[i] = 0.0; ap[i] = 0.0; zz[i] = 0.0;
+        }
+    }
+    b2 = sqrt(b2);
+    if (b2 <= 0.0) return 0;
+    const double target = tol * b2;
+
+    pf_c_matvec(pf, x, ap, diag);
+    #pragma omp parallel for schedule(static) reduction(+:r2,rz)
+    for (int z = 1; z <= N; z++)
+    for (int y0 = 1; y0 <= N; y0++) {
+        size_t row = ((size_t)z * S + y0) * S;
+        for (int x0 = 1; x0 <= N; x0++) {
+            size_t i = row + x0;
+            r[i] = b[i] - ap[i];
+            r2 += r[i] * r[i];
+            zz[i] = r[i] / diag[i];
+            pp[i] = zz[i];
+            rz += r[i] * zz[i];
+        }
+    }
+    if (sqrt(r2) < target) return 0;
+
+    int it = 0;
+    for (; it < maxit; it++) {
+        pf_c_matvec(pf, pp, ap, diag);
+        double pap = 0.0, rn = 0.0;
+        #pragma omp parallel for schedule(static) reduction(+:pap)
+        for (int z = 1; z <= N; z++)
+        for (int y0 = 1; y0 <= N; y0++) {
+            size_t row = ((size_t)z * S + y0) * S;
+            for (int x0 = 1; x0 <= N; x0++) {
+                size_t i = row + x0;
+                pap += pp[i] * ap[i];
+            }
+        }
+        if (!(pap > 0.0)) break;
+        const double a = rz / pap;
+        #pragma omp parallel for schedule(static) reduction(+:rn)
+        for (int z = 1; z <= N; z++)
+        for (int y0 = 1; y0 <= N; y0++) {
+            size_t row = ((size_t)z * S + y0) * S;
+            for (int x0 = 1; x0 <= N; x0++) {
+                size_t i = row + x0;
+                x[i]  += a * pp[i];
+                r[i]  -= a * ap[i];
+                rn += r[i] * r[i];
+            }
+        }
+        it++;
+        if (sqrt(rn) < target) break;
+        double rz2 = 0.0;
+        #pragma omp parallel for schedule(static) reduction(+:rz2)
+        for (int z = 1; z <= N; z++)
+        for (int y0 = 1; y0 <= N; y0++) {
+            size_t row = ((size_t)z * S + y0) * S;
+            for (int x0 = 1; x0 <= N; x0++) {
+                size_t i = row + x0;
+                double v = r[i] / diag[i];
+                zz[i] = v;
+                rz2 += r[i] * v;
+            }
+        }
+        if (!(rz > 0.0)) break;
+        const double beta = rz2 / rz;
+        rz = rz2;
+        #pragma omp parallel for schedule(static)
+        for (int z = 1; z <= N; z++)
+        for (int y0 = 1; y0 <= N; y0++) {
+            size_t row = ((size_t)z * S + y0) * S;
+            for (int x0 = 1; x0 <= N; x0++) {
+                size_t i = row + x0;
+                pp[i] = zz[i] + beta * pp[i];
+            }
+        }
+    }
+    return it;
+}
+
+/* Red-black Gauss-Seidel sweeps on the same operator (fallback). */
+static int pf_c_rbgs(PF *pf, const double *diag, const double *b,
+                     double *x, int maxsweep, double tol)
+{
+    const int N = pf->N, S = pf->S;
+    const size_t s2 = (size_t)S * S;
+    const double D = pf->D;
+    double b2 = 0.0;
+    for (int z = 1; z <= N; z++)
+    for (int y0 = 1; y0 <= N; y0++) {
+        size_t row = ((size_t)z * S + y0) * S;
+        for (int x0 = 1; x0 <= N; x0++) { size_t i = row + x0; b2 += b[i]*b[i]; }
+    }
+    b2 = sqrt(b2);
+    if (b2 <= 0.0) return 0;
+    const double target = tol * b2;
+    double last = 1e30;
+    int sw = 0;
+    for (; sw < maxsweep; sw++) {
+        double ch = 0.0;
+        for (int color = 0; color < 2; color++) {
+            for (int z = 1; z <= N; z++)
+            for (int y0 = 1; y0 <= N; y0++) {
+                size_t row = ((size_t)z * S + y0) * S;
+                for (int x0 = 1; x0 <= N; x0++) {
+                    if (((x0 + y0 + z) & 1) != color) continue;
+                    size_t i = row + x0;
+                    double sum = 0.0;
+                    if (x0 > 1) sum += x[i-1];
+                    if (x0 < N) sum += x[i+1];
+                    if (y0 > 1) sum += x[i-S];
+                    if (y0 < N) sum += x[i+S];
+                    if (z  > 1) sum += x[i-s2];
+                    if (z  < N) sum += x[i+s2];
+                    double nv = (b[i] + D * sum) / diag[i];
+                    double dv = nv - x[i];
+                    ch += dv * dv;
+                    x[i] = nv;
+                }
+            }
+        }
+        if (sqrt(ch) < target) { sw++; break; }
+        if (fabs(sqrt(ch) - last) < 1e-14) break;
+        last = sqrt(ch);
+    }
+    return sw;
+}
+
+/* Quasi-static nutrient field: solve
+ *     0 = D lap(c) - gamma * ifd * c + ksrc (c0 - c)
+ * with the current phi held fixed.  This is the assumption the 1D
+ * reference model makes; it removes the nutrient lag entirely. */
+void pf_solve_c(PF *pf)
+{
+    pf_c_diag_rhs(pf, 0.0, pf->c, pf->cg_id, pf->cg_b);
+    /* warm start from the previous field: c moves slowly, so this needs
+     * only a handful of CG iterations once the profile has formed */
+    int it = pf_c_cg(pf, pf->cg_id, pf->cg_b, pf->c,
+                     pf->csweeps, pf->ctol);
+    pf->last_sweeps = it;
+    pf_boundary_c(pf);
+}
+
+/* One backward-Euler step of the nutrient field:
+ *     (c_new - c_old)/dt = D lap c_new - gamma ifd c_new + ksrc(c0-c_new)
+ * Unconditionally stable, so no sub-cycling is needed; the field keeps
+ * its physical relaxation time 1/ksrc instead of the explicit
+ * sub-cycle's numerical one. */
+void pf_implicit_c(PF *pf)
+{
+    const double alpha = 1.0 / pf->dt;
+    pf_c_diag_rhs(pf, alpha, pf->c, pf->cg_id, pf->cg_b);
+    double *cn = pf->cn;
+    memcpy(cn, pf->c, sizeof(double) * (size_t)pf->S * pf->S * pf->S);
+    int it = pf_c_cg(pf, pf->cg_id, pf->cg_b, cn, pf->csweeps, pf->ctol);
+    pf->last_sweeps = it;
+    double *tmp = pf->c; pf->c = cn; pf->cn = tmp;
+    pf_boundary_c(pf);
+}
+
 void pf_step(PF *pf) {
     const int S = pf->S, N = pf->N, NF = pf->NF;
     const size_t s2 = (size_t)S * S;
@@ -283,38 +681,49 @@ void pf_step(PF *pf) {
         }
     }
 
-    /* ---- nutrient field, sub-cycled ------------------------------
-     * Explicit diffusion is stable only for dt * 6D <~ 0.4.  With
-     * D = 40 and dt = 5e-3 that is violated by 3x, and the field blows
-     * up to 1e180 (seen as garbage c_mem in the CSV).  Rather than
-     * forcing the whole model onto a tiny dt -- the phi dynamics are
-     * perfectly happy at 5e-3 -- the c update is sub-cycled: nsub
-     * substeps of dtc = dt/nsub, chosen so dtc * 6D <= 0.35. */
-    int nsub = 1;
-    {
-        double need = dt * 6.0 * D;
-        if (need > 0.35) nsub = (int)ceil(need / 0.35);
-        if (nsub < 1) nsub = 1;
-        if (nsub > 400) nsub = 400;
-    }
-    const double dtc = dt / (double)nsub;
-    for (int s = 0; s < nsub; s++) {
-        for (int z = 1; z <= N; z++)
-        for (int y = 1; y <= N; y++) {
-            size_t row = ((size_t)z * S + y) * S;
-            for (int x = 1; x <= N; x++) {
-                size_t i = row + x;
-                double cc = c[i];
-                double lc = c[i-1] + c[i+1] + c[i-S] + c[i+S]
-                          + c[i-s2] + c[i+s2] - 6.0 * cc;
-                double uptake = (Km > 0.0) ? cc / (cc + Km) : cc;
-                cn[i] = cc + dtc * (D * lc - gam * pf->ifd[i] * uptake
-                                    + ksrc * (c0 - cc));
-            }
+    /* ---- nutrient field ------------------------------------------
+     * cmode 0: explicit sub-cycled diffusion (dt*6D <= 0.35).
+     * cmode 1: backward-Euler implicit, one CG solve per step.
+     * cmode 2: quasi-static, re-solve every cevery ticks and hold c.
+     * Modes 1 and 2 are unconditionally stable and preserve the true
+     * relaxation time; the explicit sub-cycle does not. */
+    if (pf->cmode == 1) {
+        pf_implicit_c(pf);
+    } else if (pf->cmode == 2) {
+        if (pf->cevery < 1) pf->cevery = 1;
+        if (pf->tick % pf->cevery == 0) pf_solve_c(pf);
+    } else if (pf->cmode == 3) {
+        /* radial quasi-static: reuse the shipped spherical solver.  This
+         * is exactly the assumption the 1D reference model makes, and it
+         * costs O(N^3) per call instead of a Krylov solve. */
+        if (pf->cevery < 1) pf->cevery = 1;
+        if (pf->tick % pf->cevery == 0) pf_preequilibrate_c(pf);
+    } else {
+        int nsub = 1;
+        {
+            double need = dt * 6.0 * D;
+            if (need > 0.35) nsub = (int)ceil(need / 0.35);
+            if (nsub < 1) nsub = 1;
+            if (nsub > 400) nsub = 400;
         }
-        double *tmp = c; c = cn; cn = tmp;
-        pf->c = c; pf->cn = cn;
-        pf_boundary_c(pf);
+        const double dtc = dt / (double)nsub;
+        for (int s = 0; s < nsub; s++) {
+            for (int z = 1; z <= N; z++)
+            for (int y = 1; y <= N; y++) {
+                size_t row = ((size_t)z * S + y) * S;
+                for (int x = 1; x <= N; x++) {
+                    size_t i = row + x;
+                    double cc = pf->c[i];
+                    double lc = pf->c[i-1] + pf->c[i+1] + pf->c[i-S] + pf->c[i+S]
+                              + pf->c[i-s2] + pf->c[i+s2] - 6.0 * cc;
+                    double uptake = (Km > 0.0) ? cc / (cc + Km) : cc;
+                    pf->cn[i] = cc + dtc * (D * lc - gam * pf->ifd[i] * uptake
+                                            + ksrc * (c0 - cc));
+                }
+            }
+            double *tmp = pf->c; pf->c = pf->cn; pf->cn = tmp;
+            pf_boundary_c(pf);
+        }
     }
 
     pf_boundary(pf);

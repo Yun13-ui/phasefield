@@ -31,6 +31,16 @@ static void usage(void) {
 "  --csv <path>         stats csv output (default stdout)\n"
 "  --parts <path>       per-particle csv output\n"
 "  --save <path>        write restart file at the end\n"
+"  --chemo <0|1>        chemostat BCs (c zero-flux + body source,\n"
+"                       phi non-wetting wall)             (default 0)\n"
+"  --preequil <0|1>     pre-solve the nutrient steady state after\n"
+"                       seeding                           (default 0)\n"
+"  --cmode <0|1|2>      nutrient update: 0 explicit sub-cycled,\n"
+"                       1 backward-Euler implicit, 2 quasi-static  (default 0)\n"
+"  --cevery <int>       quasi-static re-solve period in ticks  (default 40)\n"
+"  --csweeps <int>      max linear-solver iterations            (default 400)\n"
+"  --ctol <double>      relative residual target               (default 1e-9)\n"
+"                       seeding                           (default 0)\n"
 "  --quiet              suppress the tick table\n");
 }
 
@@ -45,7 +55,9 @@ int main(int argc, char **argv) {
     double dt=-1, M=-1, kappa=-1, lam=-1, cth=-1, D=-1;
     double gamma=-1, ksrc=-1, Km=-1, c0=-1;
     double v0=-1, eta_tau=-1;
-    int vcon=-1;
+    int vcon=-1, chemo=-1, preequil=0;
+    int cmode=-1, cevery=-1, csweeps=-1;
+    double ctol=-1;
     const char *param = NULL, *values = NULL;
 
     for (int i = 1; i < argc; i++) {
@@ -81,6 +93,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--v0")) v0 = atof(NEEDVAL());
         else if (!strcmp(a, "--etatau")) eta_tau = atof(NEEDVAL());
         else if (!strcmp(a, "--vcon")) vcon = atoi(NEEDVAL());
+        else if (!strcmp(a, "--chemo")) chemo = atoi(NEEDVAL());
+        else if (!strcmp(a, "--preequil")) preequil = atoi(NEEDVAL());
+        else if (!strcmp(a, "--cmode")) cmode = atoi(NEEDVAL());
+        else if (!strcmp(a, "--cevery")) cevery = atoi(NEEDVAL());
+        else if (!strcmp(a, "--csweeps")) csweeps = atoi(NEEDVAL());
+        else if (!strcmp(a, "--ctol")) ctol = atof(NEEDVAL());
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(); return 0; }
         else { fprintf(stderr, "unknown arg %s\n", a); usage(); return 2; }
     }
@@ -124,6 +142,11 @@ int main(int argc, char **argv) {
         if (v0   >= 0) pf->v0    = v0;
         if (eta_tau >= 0) pf->eta_tau = eta_tau;
         if (vcon >= 0) pf->vcon  = vcon;
+        if (chemo >= 0) pf->chemo = chemo;
+        if (cmode >= 0) pf->cmode = cmode;
+        if (cevery >= 0) pf->cevery = cevery;
+        if (csweeps >= 0) pf->csweeps = csweeps;
+        if (ctol >= 0) pf->ctol = ctol;
 
         if (param) {
             double v = vals[vi];
@@ -143,6 +166,7 @@ int main(int argc, char **argv) {
         }
         pf_reset(pf);
         pf_seed_spheres(pf, nseed, radius, jitter, rng + 1000ull * vi);
+        if (preequil) pf_preequilibrate_c(pf);
 
         if (!quiet)
             fprintf(stderr, "# sweep %d/%d  %s=%g  N=%d nf=%d ticks=%ld\n",
@@ -180,9 +204,9 @@ int main(int argc, char **argv) {
 
             if (!quiet) {
                 double el = now_s() - t0;
-                fprintf(stderr, "tick %6ld  vf=%.4f  c=%.4f [%.3f,%.3f]  cif=%.4f  comp=%d kept=%d  %6.1fs  %.1f Mcell/s\n",
+                fprintf(stderr, "tick %6ld  vf=%.4f  c=%.4f [%.3f,%.3f]  cif=%.4f  comp=%d kept=%d  it=%d  %6.1fs  %.1f Mcell/s\n",
                         done, st.vf, st.cmean, st.cmin, st.cmax, st.c_if_mean,
-                        st.ncomp, st.nkept, el,
+                        st.ncomp, st.nkept, pf->last_sweeps, el,
                         done > 0 ? (double)done * N * N * N * NF / el / 1e6 : 0.0);
             }
             pf_stats_free(&st);
