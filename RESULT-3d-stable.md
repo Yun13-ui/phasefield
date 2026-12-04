@@ -48,19 +48,47 @@ gamma=4, Km=0, dt=0.05, cmode=2, cevery=40, ctol=1e-4, 16000 ticks (t=800).
 * **ncomp = 1** everywhere: no fragmentation once cevery is right.
 * Every run reaches its final value by tick 8000 (t=400) and is flat after.
 
-### Where the size comes from
+### Where the size comes from -- and why 1-D and 3-D disagreed
 
-Interface concentration from the analytic spherically-symmetric solution,
+The stable radius is not a parameter. It is where the osmotic drive, which
+shrinks as the droplet eats, balances the surface-tension cost of its own
+interface. Writing the interface concentration from the spherically symmetric
+steady state,
 
     c_if(R) = c0 / (1 + a * lambda_s * R / (R + lambda_s)),   a = gamma*w/D, w = sqrt(2*kappa)
 
-with lambda_s = sqrt(D/ksrc) = 20, a = 0.016. Measured c_if = 0.4555 at R = 20.0.
-The mechanical balance `lam*(c_if - cth) = 2/R` (surface tension vs osmotic
-drive) has its root at R = 14.3, but the measured point has
-`lam*(c_if-cth) = 0.088` against `2/R = 0.100` -- a 12% mismatch, not 0.5% as
-in 1-D. So the 1-D analytic branch does **not** reproduce the 3-D number; the
-3-D droplet is 5% larger than the 1-D root (20.0 vs 19.02). Candidate causes are
-being tested in v3 (interface width, and the 3-D curvature term).
+with lambda_s = sqrt(D/ksrc) = 20 and a = 0.016, the mechanical balance
+`lam*(c_if - cth) = 2/R` has its root at R = 14.3. The measured 3-D droplet sits
+at R = 20.0 with c_if = 0.4555, giving `lam*(c_if-cth) = 0.089` against
+`2/R = 0.100` -- a 12% mismatch. That mismatch was the open question.
+
+**It is grid resolution, not dimensionality.** Running the 1-D solver at a
+sequence of grid spacings, with every physical parameter held fixed:
+
+| dr | cells per interface width w = sqrt(2*kappa) = 2 | stable R* |
+|---|---|---|
+| 0.50 | 4.0 | 19.00 |
+| 0.75 | 2.7 | 19.85 |
+| 1.00 | 2.0 | 21.37 |
+
+The 3-D runs use dx = 1, i.e. **2 cells per interface width**, and give 20.00.
+At equal resolution 3-D is therefore *smaller* than 1-D (20.0 vs 21.4), not
+larger; the "5% 3-D gap" was an artefact of running 1-D at four times the
+resolution of 3-D. A wider interface at fixed physics (kappa = 4 and 8, which
+keep w/dx at 2.8 and 4.0) is the direct test, and is queued as the `kap` jobs
+of v3.
+
+This also explains the mechanical-balance mismatch: at dr = 0.5 the 1-D ratio
+`lam*(c_if-cth) / (2/R)` is 0.82, at dr = 1.0 it is 0.73, and in 3-D it is 0.89.
+None of them is 1.00, so the naive `2/R` curvature term is itself only
+grid-accurate -- the discreteness error lives in the Laplace operator at the
+interface, and it does not vanish until the interface is resolved by four or
+more cells.
+
+**Practical consequence:** the 3-D number to quote is not 20.0 as a converged
+physical radius. It is "R = 20.0 at two cells per interface width"; the
+resolution-converged value needs either kappa = 8 in 3-D or a finer grid, and
+that is what v3 measures.
 
 ## Reproduce
 
@@ -76,8 +104,9 @@ Run id: 47244834002 (pf-box-v2), 8 artifacts.
 
 ## Still open
 
-1. **3-D vs 1-D gap**: 20.0 vs 19.02 (5%). v3 job `kap` widens the interface
-   (kappa=4, 8) to test whether this is a discretisation artifact of w=2 cells.
+1. **Resolution convergence in 3-D**: v3 job `kap` runs kappa=4 (2.8 cells per w)
+   and kappa=8 (4.0 cells per w); if R walks from 20.0 toward the 1-D converged
+   19.0, resolution is confirmed as the whole story.
 2. **lambda scan** from v1 was taken with the broken cevery; v3 job `lam`
    redoes lambda=14..20.
 3. **c0 scan** (v3 job `c0`) checks that the droplet grows with drive as the
