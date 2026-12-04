@@ -48,7 +48,7 @@ gamma=4, Km=0, dt=0.05, cmode=2, cevery=40, ctol=1e-4, 16000 ticks (t=800).
 * **ncomp = 1** everywhere: no fragmentation once cevery is right.
 * Every run reaches its final value by tick 8000 (t=400) and is flat after.
 
-### Where the size comes from -- and why 1-D and 3-D disagreed
+### Where the size comes from
 
 The stable radius is not a parameter. It is where the osmotic drive, which
 shrinks as the droplet eats, balances the surface-tension cost of its own
@@ -57,38 +57,67 @@ steady state,
 
     c_if(R) = c0 / (1 + a * lambda_s * R / (R + lambda_s)),   a = gamma*w/D, w = sqrt(2*kappa)
 
-with lambda_s = sqrt(D/ksrc) = 20 and a = 0.016, the mechanical balance
-`lam*(c_if - cth) = 2/R` has its root at R = 14.3. The measured 3-D droplet sits
-at R = 20.0 with c_if = 0.4555, giving `lam*(c_if-cth) = 0.089` against
-`2/R = 0.100` -- a 12% mismatch. That mismatch was the open question.
+with lambda_s = sqrt(D/ksrc) = 20 and a = 0.016, the frozen-interface balance
+`lam*(c_if - cth) = 2/R` has its root at R = 14.3, while the measured 3-D
+droplet sits at R = 20.0. The frozen-interface branch is therefore a mechanism
+sketch, not a predictor -- see the next section for how far off it can be.
 
-**It is grid resolution, not dimensionality.** Running the 1-D solver at a
-sequence of grid spacings, with every physical parameter held fixed:
+### The 5% 1-D / 3-D gap, and a falsified explanation
 
-| dr | cells per interface width w = sqrt(2*kappa) = 2 | stable R* |
+At matched box (Rout = 96 = 4.8 lambda_s) and matched seed (R0 = 10), 1-D at
+dr = 0.5 against 3-D at dx = 1:
+
+| lam | 1-D R* | 3-D R* | 1-D/3-D |
+|---|---|---|---|
+| 14 | 22.59 | 24.27 | 0.931 |
+| 16 | 19.00 | 20.07 | 0.947 |
+| 18 | 14.61 | 15.35 | 0.952 |
+| 20 | 11.26 | 11.81 | 0.953 |
+
+3-D is systematically ~5% larger, and the gap does not close as lam grows.
+
+**Grid resolution does not explain it.** The 1-D grid convergence, all physical
+parameters fixed:
+
+| dr | cells per interface width w = 2 | stable R* |
 |---|---|---|
-| 0.50 | 4.0 | 19.00 |
-| 0.75 | 2.7 | 19.85 |
-| 1.00 | 2.0 | 21.37 |
+| 0.25 | 8.0 | 18.553 |
+| 0.35 | 5.7 | 18.692 |
+| 0.50 | 4.0 | 19.002 |
 
-The 3-D runs use dx = 1, i.e. **2 cells per interface width**, and give 20.00.
-At equal resolution 3-D is therefore *smaller* than 1-D (20.0 vs 21.4), not
-larger; the "5% 3-D gap" was an artefact of running 1-D at four times the
-resolution of 3-D. A wider interface at fixed physics (kappa = 4 and 8, which
-keep w/dx at 2.8 and 4.0) is the direct test, and is queued as the `kap` jobs
-of v3.
+Halving dr from 0.5 to 0.25 moves R by only 2.4%. Extrapolated to dr = 1.0 the
+1-D solver gives 21.37, which is *larger* than the 3-D value of 20.07 at the
+same dx. So 3-D is not merely "1-D at a coarser grid"; the two discretisations
+differ in the shape of the Laplacian stencil, and that difference has the
+opposite sign to the resolution error. **The 5% gap remains unexplained.**
 
-This also explains the mechanical-balance mismatch: at dr = 0.5 the 1-D ratio
-`lam*(c_if-cth) / (2/R)` is 0.82, at dr = 1.0 it is 0.73, and in 3-D it is 0.89.
-None of them is 1.00, so the naive `2/R` curvature term is itself only
-grid-accurate -- the discreteness error lives in the Laplace operator at the
-interface, and it does not vanish until the interface is resolved by four or
-more cells.
+### A falsified idea: widening the interface is not free
 
-**Practical consequence:** the 3-D number to quote is not 20.0 as a converged
-physical radius. It is "R = 20.0 at two cells per interface width"; the
-resolution-converged value needs either kappa = 8 in 3-D or a finer grid, and
-that is what v3 measures.
+The obvious test -- raise kappa so the interface spans more cells -- does not
+work, because `w = sqrt(2*kappa)` also sets the total uptake per unit area,
+`integral of ifd dr = w`. Holding gamma fixed doubles the uptake when w goes
+from 2 to 4; that is a different physical system. The invariant combination is
+`a = gamma*w/D`, so the honest rescaling is `gamma' = gamma * (2/w)`.
+
+With that rescaling applied (1-D, dr = 0.5, Rout = 96, lam = 16, a = 0.016):
+
+| kappa | w | gamma | a | R* from R0=10 | R* from R0=26 |
+|---|---|---|---|---|---|
+| 2 | 2.00 | 4.00 | 0.0160 | 19.00 | 19.00 |
+| 4 | 2.83 | 2.83 | 0.0160 | 12.03 | 12.03 |
+| 8 | 4.00 | 2.00 | 0.0160 | 0.00 | 0.00 |
+
+Even at fixed physics, a wider interface makes the droplet *smaller*
+(19 -> 12 -> dead), because the curvature term `kappa*lap` and the surface
+energy both grow with kappa. The hypothesis "3-D's 20.0 will walk back to 1-D's
+19.0 once the interface is resolved" is **false**.
+
+This is why the v3 `kap` jobs returned `vf = 0`: those runs held gamma at 4
+while raising kappa, which multiplied the uptake, and the seeds overshot and
+starved. Reproduced in 1-D: kappa = 4 seeded at R0 = 18 first grows to 15.7 and
+then collapses to 0; kappa = 8 dies within 3.5 time units. Time-step
+convergence is excluded -- kappa = 4 at dt = 0.00308 / 0.00154 / 0.00077 all
+give exactly 12.045.
 
 ## Reproduce
 
@@ -102,13 +131,48 @@ that is what v3 measures.
 
 Run id: 47244834002 (pf-box-v2), 8 artifacts.
 
+## v3 results (run 47277771256, 17 jobs, all succeeded)
+
+`lam` job, N = 192, Rout = 96, two seeds:
+
+| lam | seed R0=8 | seed R0=24 | c_if |
+|---|---|---|---|
+| 14 | 24.25 | 24.27 | 0.45522 |
+| 16 | 20.06 | 20.07 | 0.45552 |
+| 18 | 15.35 | 15.35 | 0.45968 |
+| 20 | 12.71 | 11.81 | 0.44668 / 0.46744 |
+
+The two seeds agree at lam = 14/16/18 and split by 7% at lam = 20, which is
+the edge of the stable window. The trend is monotone: a stronger coupling to
+the nutrient field gives a smaller droplet.
+
+`c0` job: c0 = 0.53 gives R = 91.9 with **ncomp = 9** (fragmentation);
+c0 = 0.54 gives R = 101.1, which is the box (Rout = 96) already filled.
+
+**So c0 = 0.52 sits right at the edge of the stable window.** In 1-D the same
+scan gives 19.00 / 34.61 / 72.04 / 79.55 for c0 = 0.52 / 0.525 / 0.53 / 0.54.
+A 1% increase in the bath concentration doubles the size; 4% blows past the
+box. This is the model's real weakness, not a numerical artefact: there is no
+roomy plateau of parameters where a well-defined droplet exists.
+
+`kap` job (kappa = 4 and 8 at fixed gamma = 4): every run returned vf = 0 and
+the parts CSV has a header but no rows. See the falsified-idea section above --
+these runs changed the physics instead of the resolution, so they are not
+evidence about convergence.
+
 ## Still open
 
-1. **Resolution convergence in 3-D**: v3 job `kap` runs kappa=4 (2.8 cells per w)
-   and kappa=8 (4.0 cells per w); if R walks from 20.0 toward the 1-D converged
-   19.0, resolution is confirmed as the whole story.
-2. **lambda scan** from v1 was taken with the broken cevery; v3 job `lam`
-   redoes lambda=14..20.
-3. **c0 scan** (v3 job `c0`) checks that the droplet grows with drive as the
-   analytic picture predicts -- a size that ignores c0 would mean the number is
-   set by the box or the grid, not by the physics.
+1. **The 5% 1-D / 3-D gap** is quantified above and still unexplained. It is
+   not grid resolution (the sign is wrong), so it is likely the shape of the
+   discrete Laplacian at the interface. A direct test would be a 3-D run at
+   dx = 0.5 with N = 384, which is expensive; a cheaper one is to replace the
+   7-point stencil in the 1-D solver with the 3-D stencil restricted to a
+   spherically symmetric profile, so the two differ only in the operator.
+2. **The frozen-interface branch is not a predictor.** Its root is 14.35 where
+   the dynamic answer is 19.00 at lam = 16, and at lam = 14 it says 13.55
+   against an actual 22.59. It works only near lam = 18, apparently by
+   coincidence. The lag of the c field relative to a moving interface is the
+   missing physics; a moving-boundary correction to `c_if(R)` is the natural
+   next step.
+3. **No resolution-converged 3-D number exists yet.** The honest quote remains
+   "R = 20.0 at dx = 1, i.e. two cells per interface width".

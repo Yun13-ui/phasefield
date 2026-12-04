@@ -1,0 +1,18 @@
+name: pf-stencil
+on:
+  workflow_dispatch:
+jobs:
+  stencil:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: run
+        run: node tools/stencil1d.mjs | tee stencil.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stencil
+          path: stencil.txt
