@@ -13,11 +13,21 @@ name: pf-box-v3
 #      vs 4 cells in the 1-D runs (dr=0.5).  Widen it: kappa=4 (w=2.83) and
 #      kappa=8 (w=4) and see whether 3-D walks toward the 1-D value.
 #      Widening kappa forces a smaller dt: dt ~ 0.4/(6k+2+2lam).
+#
+#   UPDATE (after v3 was queued): the 1-D solver settles this directly.
+#   Converging 1-D in grid spacing at fixed physics:
+#       dr=0.50 (4.0 cells per w) -> R* = 19.00
+#       dr=0.75 (2.7 cells per w) -> R* = 19.85
+#       dr=1.00 (2.0 cells per w) -> R* = 21.37
+#   The 3-D runs use dx=1, i.e. 2 cells per interface width, and give 20.00.
+#   So at equal resolution 3-D is *smaller* than 1-D (20.0 vs 21.4), and the
+#   apparent "5% 3-D gap" was 1-D being run at four times the resolution.
+#   The kappa jobs below test exactly this: kappa=4 -> 2.8 cells per w,
+#   kappa=8 -> 4 cells per w, same physics, so 3-D should walk down toward
+#   the converged value if resolution is the whole story.
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 jobs:
   smoke:
