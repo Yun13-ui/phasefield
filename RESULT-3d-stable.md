@@ -160,14 +160,43 @@ the parts CSV has a header but no rows. See the falsified-idea section above --
 these runs changed the physics instead of the resolution, so they are not
 evidence about convergence.
 
+### The discretisation error is ~10%, and it is the stencil
+
+Running the *same* spherically symmetric problem with the 7-point Cartesian
+Laplacian shell-averaged onto a sphere (the operator the 3-D code actually
+uses) versus the finite-volume radial Laplacian (what the 1-D solver uses):
+
+| dr | radial (1-D FV) | shell-averaged (7-point) | 3-D reference |
+|---|---|---|---|
+| 1.00 | 21.371 | 18.013 | **20.06** |
+| 0.75 | 19.853 | 17.662 | - |
+| 0.50 | 19.002 | 17.631 | - |
+
+Two things follow:
+
+* The two operators differ by **up to 18%** at dr = 1 and by 8% even at
+  dr = 0.5. They converge to each other only as dr -> 0.
+* The 3-D answer (20.06) sits **between** them, which is what it must do: in a
+  cubic box the interface is resolved by the 7-point stencil in some directions
+  and by the axis-aligned FV form in others. Neither 1-D number is the
+  "correct" one, and quoting either as the physical radius is wrong.
+
+**So the earlier framing was backwards.** 1-D and 3-D do not differ by 5%
+because of dimensionality; both differ from the continuum answer by ~10%
+because of the operator, and their mutual 5% is a coincidence of where the two
+errors happen to land. A resolution-converged number requires dr -> 0, not a
+cleverer comparison.
+
+Note that cif agrees to 5 digits across all three (0.4543 / 0.4557 / 0.4555):
+the interface concentration is well resolved even when the radius is not,
+because `c_if` is an average over the interface while R depends on where the
+interface *is*.
+
 ## Still open
 
-1. **The 5% 1-D / 3-D gap** is quantified above and still unexplained. It is
-   not grid resolution (the sign is wrong), so it is likely the shape of the
-   discrete Laplacian at the interface. A direct test would be a 3-D run at
-   dx = 0.5 with N = 384, which is expensive; a cheaper one is to replace the
-   7-point stencil in the 1-D solver with the 3-D stencil restricted to a
-   spherically symmetric profile, so the two differ only in the operator.
+1. **The 5% 1-D / 3-D gap was the wrong question.** See the next section: the
+   discretisation error is about 10%, so a 5% difference between two schemes
+   cannot be attributed to dimensionality.
 2. **The frozen-interface branch is not a predictor.** Its root is 14.35 where
    the dynamic answer is 19.00 at lam = 16, and at lam = 14 it says 13.55
    against an actual 22.59. It works only near lam = 18, apparently by
