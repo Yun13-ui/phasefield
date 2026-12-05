@@ -50,7 +50,7 @@ p.A += dt * (Y*(gotA + gotB)/dt - maint*(alphaA + alphaB)*p.A - decay*p.A);
 两种资源，各有各的源头：A 在左边（x = 0.15L），B 在右边（x = 0.85L），
 中间靠扩散连通。所以左边富 A 贫 B，右边反过来。
 
-![空间分化](fig2.png)
+![空间分化](alife/fig2.png)
 
 四格是同一场实验的四个时刻。每个点是**一个个体**，颜色表示它偏 A（红）还是偏 B（蓝）。
 
@@ -63,7 +63,7 @@ p.A += dt * (Y*(gotA + gotB)/dt - maint*(alphaA + alphaB)*p.A - decay*p.A);
 两个种群就住在这条带的两侧，各自朝着自己那侧的资源配置演化。
 
 ## 数字上是什么样
-![时间序列](fig1.png)
+![时间序列](alife/fig1.png)
 
 - **图 1**：种群从 400 涨到约 5900 后饱和。饱和不是设定出来的，
   是资源被吃光后自然到的平衡。
@@ -100,7 +100,7 @@ p.A += dt * (Y*(gotA + gotB)/dt - maint*(alphaA + alphaB)*p.A - decay*p.A);
 ## 怎么跑
 ```bash
 cd alife
-node run4.mjs     # 40000 步主实验，产出 data3.json
+node run4.mjs     # 40000 步主实验，产出 data3.json（约 100 秒）
 node seltest.mjs  # 单资源对照
 node snap.mjs     # 抓空间快照，产出 frames.json
 node chart.mjs    # 画 fig1.png
