@@ -48,7 +48,7 @@ function series(a, pts, color, width = 2) {
 
 // ---- panel 1: population ----
 const ts = [0, 2000];
-const p1 = panel(60, 70, 420, 250, '1. POPULATION', 'TIME', 'N');
+const p1 = panel(60, 100, 420, 240, '1. POPULATION', 'TIME', 'N');
 {
   const nmax = Math.max(...d.map(r => r.n)) * 1.1;
   const a = axes(p1, ts, [0, nmax]);
@@ -59,7 +59,7 @@ const p1 = panel(60, 70, 420, 250, '1. POPULATION', 'TIME', 'N');
 }
 
 // ---- panel 2: global affinity ----
-const p2 = panel(560, 70, 400, 250, '2. GLOBAL AFFINITY', 'TIME', 'ALPHA');
+const p2 = panel(560, 100, 400, 240, '2. GLOBAL AFFINITY', 'TIME', 'ALPHA');
 {
   const a = axes(p2, ts, [0.3, 0.65]);
   drawAxes(a, [0.3, 0.65], v => v.toFixed(2));
@@ -70,7 +70,7 @@ const p2 = panel(560, 70, 400, 250, '2. GLOBAL AFFINITY', 'TIME', 'ALPHA');
 }
 
 // ---- panel 3: spatial split ----
-const p3 = panel(60, 400, 420, 250, '3. LEFT VS RIGHT', 'TIME', 'ALPHA');
+const p3 = panel(60, 420, 420, 240, '3. LEFT VS RIGHT', 'TIME', 'ALPHA');
 {
   const a = axes(p3, ts, [0.28, 0.65]);
   drawAxes(a, [0.28, 0.65], v => v.toFixed(2));
@@ -84,7 +84,7 @@ const p3 = panel(60, 400, 420, 250, '3. LEFT VS RIGHT', 'TIME', 'ALPHA');
 }
 
 // ---- panel 4: histogram ----
-const p4 = panel(560, 400, 400, 250, '4. DISTRIBUTION', 'ALPHA_A', 'COUNT');
+const p4 = panel(560, 420, 400, 240, '4. DISTRIBUTION', 'ALPHA_A', 'COUNT');
 {
   const bins = 10;
   const hl = new Array(bins).fill(0), hr = new Array(bins).fill(0);
@@ -97,14 +97,21 @@ const p4 = panel(560, 400, 400, 250, '4. DISTRIBUTION', 'ALPHA_A', 'COUNT');
   const bw = (a.x1 - a.x0) / bins;
   for (let i = 0; i < bins; i++) {
     const x = Math.round(a.x0 + i*bw) + 1;
-    const w = Math.max(1, Math.round(bw) - 2);
+    const w = Math.max(2, Math.round(bw) - 2);
+    const half = Math.max(1, Math.floor(w/2));
     const yl = Math.round(a.Y(hl[i]));
-    cv.rect(x, yl, w, a.y1 - yl, [240, 180, 180]);
+    cv.rect(x, yl, half, a.y1 - yl, [224, 120, 120]);
     const yr = Math.round(a.Y(hr[i]));
-    cv.rect(x + Math.round(w/2), yr, Math.max(1, Math.round(w/2)), a.y1 - yr, [150, 180, 235]);
+    cv.rect(x + half, yr, w - half, a.y1 - yr, [110, 150, 220]);
   }
-  cv.text(a.x0, a.y0 - 2, 'LEFT', [200, 90, 90], 1);
-  cv.text(a.x0 + 60, a.y0 - 2, 'RIGHT', [80, 120, 200], 1);
+  // bin labels
+  for (let i = 0; i <= bins; i += 2) {
+    const x = Math.round(a.x0 + i*bw);
+    cv.text(x - 5, a.y1 + 6, (i/bins).toFixed(1), MUT, 1);
+  }
+  cv.text(a.x0 + 6, a.y0 + 4, 'LEFT', [200, 90, 90], 1);
+  cv.text(a.x0 + 46, a.y0 + 4, 'RIGHT', [80, 120, 200], 1);
+  cv.text(a.x0 + 6, a.y0 + 18, 'TWO PEAKS = TWO SPECIES', MUT, 1);
 }
 
 cv.text(60, 24, 'SILICON POND  //  SPECIATION IN A RESOURCE GRADIENT', INK, 2);
