@@ -35,7 +35,7 @@ async function api(path, init = {}) {
   return j;
 }
 
-const SKIP = new Set([".git", "out", "node_modules", "pf"]);
+const SKIP = new Set([".git", "out", "node_modules", "pf", "frames.json"]);
 
 function walk(dir, base = dir, acc = []) {
   for (const name of readdirSync(dir)) {
@@ -63,7 +63,7 @@ try {
     method: "POST",
     body: JSON.stringify({
       name: REPO,
-      description: "phase-field vesicle model (S0 layer) - Allen-Cahn + nutrient field",
+      description: "phase-field vesicle + silicon pond ALife: finite-size membranes and speciation without a fitness function",
       private: false,
       has_issues: true,
       has_wiki: false,
@@ -104,7 +104,7 @@ try {
 const commit = await api(`/repos/${owner}/${REPO}/git/commits`, {
   method: "POST",
   body: JSON.stringify({
-    message: "phase-field S0: Allen-Cahn vesicle + nutrient field, sweep workflow",
+    message: process.env.GH_MSG || "phase-field S0: Allen-Cahn vesicle + nutrient field",
     tree: newTree.sha,
     parents: parent ? [parent] : [],
   }),
