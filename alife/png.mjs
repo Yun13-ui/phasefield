@@ -1,5 +1,6 @@
 // png.mjs -- minimal PNG writer + tiny raster canvas (no deps).
 import zlib from 'node:zlib';
+import { writeFileSync } from 'node:fs';
 
 const CRC_T = (() => {
   const t = new Int32Array(256);
@@ -157,6 +158,6 @@ export class Canvas {
   textWidth(s, scale = 1) { return String(s).length * 6 * scale; }
   save(path) {
     const buf = Buffer.from(this.px.buffer, this.px.byteOffset, this.px.length);
-    require('node:fs').writeFileSync(path, encodePNG(this.w, this.h, buf));
+    writeFileSync(path, encodePNG(this.w, this.h, buf));
   }
 }

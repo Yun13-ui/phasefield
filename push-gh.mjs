@@ -35,7 +35,7 @@ async function api(path, init = {}) {
   return j;
 }
 
-const SKIP = new Set([".git", "out", "node_modules", "pf", "frames.json"]);
+const SKIP = new Set([".git", "out", "node_modules", "pf", "frames.json", "pdata.json"]);
 
 function walk(dir, base = dir, acc = []) {
   for (const name of readdirSync(dir)) {
