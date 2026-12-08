@@ -69,14 +69,17 @@ const nSoft = pts.filter(p => stateOf(p) === 'softening').length;
 const lines = [];
 lines.push('='.repeat(86));
 lines.push('Munetoh 2007 Tersoff 势 SiO2 熔化曲线（等温加热 + 成核种子）');
-lines.push('判据：每个 Si 整条轨迹见过的不同 O 数（键拓扑，非 MSD）');
+lines.push('判据：每个 Si 见过的不同 O 数的**后期增长率**（键拓扑，非 MSD）');
 lines.push('='.repeat(86));
 lines.push('');
-lines.push('  T(K)   档位      partners  键存活率  CN缺陷  密度    压强(bar)   T实际   PE/atom');
+lines.push('  T(K)   档位     斜率/帧  partners  键存活率  CN缺陷  密度    压强(bar)   T实际   PE/atom');
 lines.push('  ' + '-'.repeat(82));
 for (const p of pts) {
   const st = stateOf(p);
   const tag = st === 'liquid' ? '液体  ' : st === 'softening' ? '软化  ' : '固体  ';
+  const sl = Number.isFinite(p.growthSlope)
+    ? (Math.abs(p.growthSlope) >= 1e-3 ? p.growthSlope.toFixed(4) : p.growthSlope.toExponential(1)).padStart(8)
+    : '     n/a';
   const pt = Number.isFinite(p.distinctPartners) ? p.distinctPartners.toFixed(2).padStart(8) : '     n/a';
   const sv = Number.isFinite(p.bondSurvival) ? (p.bondSurvival * 100).toFixed(0).padStart(7) + '%' : '    n/a';
   const cd = Number.isFinite(p.cnDefect) ? (p.cnDefect * 100).toFixed(1).padStart(6) + '%' : '   n/a';
@@ -84,7 +87,7 @@ for (const p of pts) {
   const pr = Number.isFinite(p.pressureBar) ? p.pressureBar.toFixed(0).padStart(9) : '      n/a';
   const ta = Number.isFinite(p.tempActual) ? p.tempActual.toFixed(0).padStart(6) : '   n/a';
   const pe = Number.isFinite(p.potEngPerAtom) ? p.potEngPerAtom.toFixed(3).padStart(8) : '     n/a';
-  lines.push(`  ${String(p.temp).padStart(5)}  ${tag}  ${pt}  ${sv}  ${cd}  ${rho}  ${pr}  ${ta}  ${pe}`);
+  lines.push(`  ${String(p.temp).padStart(5)}  ${tag}  ${sl}  ${pt}  ${sv}  ${cd}  ${rho}  ${pr}  ${ta}  ${pe}`);
 }
 lines.push('');
 
@@ -101,23 +104,24 @@ if (allLiquid) {
   if (nSoft) lines.push(`   其中 ${nSoft} 个点落在 softening 档 —— 这些点给出了软化的起始温度。`);
 }
 
-// partners 的单调性检查 —— 熔化应该表现为跃升
-const withP = pts.filter(p => Number.isFinite(p.distinctPartners));
+// 斜率随温度的走势 —— 熔化应该表现为斜率的持续抬升
+const withP = pts.filter(p => Number.isFinite(p.growthSlope));
 if (withP.length >= 3) {
   lines.push('');
-  lines.push('  partners 随温度的变化（熔化应表现为跃升，不是缓慢爬升）：');
-  const minP = Math.min(...withP.map(p => p.distinctPartners));
-  const maxP = Math.max(...withP.map(p => p.distinctPartners));
-  lines.push(`    范围 ${minP.toFixed(2)} → ${maxP.toFixed(2)}（固体基线应为 4.00）`);
+  lines.push('  斜率随温度的变化（熔化应表现为斜率持续抬升）：');
+  const fmtS = (v) => (Math.abs(v) >= 1e-3 ? v.toFixed(4) : v.toExponential(1));
+  const minS = Math.min(...withP.map(p => p.growthSlope));
+  const maxS = Math.max(...withP.map(p => p.growthSlope));
+  lines.push(`    范围 ${fmtS(minS)} → ${fmtS(maxS)} /帧（固体应 ≈0，液体 >0.012）`);
   // 找最大单步跃升
   let jump = 0, jumpAt = null;
   for (let i = 1; i < withP.length; i++) {
-    const d = withP[i].distinctPartners - withP[i - 1].distinctPartners;
+    const d = withP[i].growthSlope - withP[i - 1].growthSlope;
     if (d > jump) { jump = d; jumpAt = [withP[i - 1].temp, withP[i].temp]; }
   }
   if (jumpAt) {
-    lines.push(`    最大跃升 ${jump.toFixed(2)} 发生在 ${jumpAt[0]} K → ${jumpAt[1]} K 之间`);
-    if (jump < 0.5) lines.push('    ⚠️ 没有明显跃升 —— 要么全程未熔，要么是连续软化（网络液体可能就是这样）');
+    lines.push(`    最大跃升 ${fmtS(jump)} 发生在 ${jumpAt[0]} K → ${jumpAt[1]} K 之间`);
+    if (jump < 0.004) lines.push('    ⚠️ 没有明显跃升 —— 要么全程未熔，要么是连续软化（网络液体可能就是这样）');
   }
 }
 

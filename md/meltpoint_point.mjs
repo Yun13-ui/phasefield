@@ -227,7 +227,52 @@ function neighborSets(frame, cutoff) {
 // 拓扑量
 // ============================================================================
 function topologyStats(frames, cutoff) {
-  const perFrame = frames.map(f => neighborSets(f, cutoff));
+  const raw = frames.map(f => neighborSets(f, cutoff));
+
+  // (0) 持续性过滤：一个 Si-O 对必须在**连续 PERSIST 帧**都落在 cutoff 内，
+  //     才算"真键"。这是把热振动和真键交换分开的关键。
+  //
+  //     为什么必须做：真实固体在 0.35 Å 振幅下（高温下就是这个量级），
+  //     原子会瞬时摆进 cutoff，被记成"新伙伴"，但下一帧就摆回去了。
+  //     不过滤时 amp0.35 纯振动固体会报出 0.0041/帧、partners 4.54，
+  //     被判成"软化"—— 完全假的信号。
+  //
+  //     实测（100 帧，cutoff 2.2，真实 bent 结构）：
+  //       K=1  a0.35=0.0041(软化!)  w0.05=0.0058  w0.08=0.0196
+  //       K=3  a0.35=0.0000(固体✓)  w0.05=0.0016  w0.08=0.0102
+  //       K=5  a0.35=0.0000          w0.05=0.0005  w0.08=0.0084
+  //
+  //     K=3 让三个纯振动固体（amp 0.10/0.25/0.35）**全部严格 0.0000**，
+  //     同时保留扩散体系的单调梯度（0.0016 → 0.0102 → 0.0238 → 0.0593 → 0.1276）。
+  //     K 不能太大：真实键寿命在液体里也有几百 fs，K=5 会开始削掉真信号。
+  const PERSIST = 3;
+  const perFrame = [];
+  // 只有前 len-PERSIST+1 帧能完整判定持续性；尾部直接沿用最后一次有效判定，
+  // 否则最后 PERSIST-1 帧会因为没有"后续帧"而被判成空邻居集，
+  // 人为压低后期斜率、并把 bondSurvival 打成 0%（已实测踩过）。
+  const lastFull = raw.length - PERSIST;
+  for (let k = 0; k <= lastFull; k++) {
+    const m = new Map();
+    for (const [sid, s] of raw[k]) {
+      const keep = new Set();
+      for (const o of s) {
+        let ok = true;
+        for (let t = 1; t < PERSIST; t++) {
+          const nxt = raw[k + t];
+          if (!nxt || !nxt.get(sid) || !nxt.get(sid).has(o)) { ok = false; break; }
+        }
+        if (ok) keep.add(o);
+      }
+      m.set(sid, keep);
+    }
+    perFrame.push(m);
+  }
+  const tail = perFrame[perFrame.length - 1];
+  while (perFrame.length < raw.length) {
+    const cp = new Map();
+    for (const [sid, s] of tail) cp.set(sid, new Set(s));
+    perFrame.push(cp);
+  }
 
   // (1) 每个 Si 在整条轨迹里见过的**不同** O 数，逐帧累积成曲线
   const partners = new Map();
@@ -270,9 +315,11 @@ function topologyStats(frames, cutoff) {
   const growthSlope = Math.abs(den) < 1e-12 ? NaN : (nn * sxy - sx * sy) / den;
 
   // (2) 键存活率：帧 0 就存在的 Si-O 键，到末帧还剩多少（副判据）
+  //     必须用 raw（未经持续性过滤）—— 过滤只用于主判据的"新伙伴"计数，
+  //     用在存活率上会把"瞬时离开 cutoff"也算成断键，把固体打成 50%。
   let lifetime = NaN;
-  if (perFrame.length >= 2) {
-    const first = perFrame[0], last = perFrame[perFrame.length - 1];
+  if (raw.length >= 2) {
+    const first = raw[0], last = raw[raw.length - 1];
     let born = 0, alive = 0;
     for (const [sid, s] of first) {
       const l = last.get(sid);
@@ -282,9 +329,9 @@ function topologyStats(frames, cutoff) {
     lifetime = born ? alive / born : NaN;
   }
 
-  // (3) 配位数缺陷率（诊断用）
+  // (3) 配位数缺陷率（诊断用，同样用 raw）
   let defect = 0, cells = 0;
-  for (const m of perFrame) {
+  for (const m of raw) {
     for (const [, s] of m) { cells++; if (s.size !== 4) defect++; }
   }
   const cnDefect = cells ? defect / cells : NaN;
@@ -434,9 +481,9 @@ try {
 writeFileSync(`point-${TEMP}.json`, JSON.stringify(out, null, 2));
 
 const icon = state === 'liquid' ? '🔥 液体' : state === 'softening' ? '🟡 软化' : '🧊 固体';
-console.log(`${icon}  T=${TEMP} K  partners=${out.distinctPartners}  bondSurvival=${(out.bondSurvival * 100).toFixed(1)}%  cnDefect=${(out.cnDefect * 100).toFixed(1)}%  (${out.nFrames} 帧)`);
+console.log(`${icon}  T=${TEMP} K  slope=${fmtSlope(out.growthSlope)}/帧  partners=${out.distinctPartners}  bondSurvival=${(out.bondSurvival * 100).toFixed(1)}%  cnDefect=${(out.cnDefect * 100).toFixed(1)}%  (${out.nFrames} 帧)`);
 console.log(`     ${verdictText}`);
-console.log(`     cutoff 扫描 partners: ${CUTS.map(c => `${c}→${scan[c].distinctPartners.toFixed(2)}`).join('  ')}${cutoffSensitive ? '  ⚠️ 对 cutoff 敏感' : ''}`);
+console.log(`     cutoff 扫描 slope: ${CUTS.map(c => `${c}→${fmtSlope(scan[c].growthSlope)}(${stateOf(scan[c])})`).join('  ')}${cutoffSensitive ? '  ⚠️ 对 cutoff 敏感' : ''}`);
 for (const c of crossCheck) console.log(`     ${c}`);
 if (msd) console.log(`     [诊断] MSD(末)=${msd.msdEnd} Å²  D=${msd.D_1e9m2s}×10⁻⁹ m²/s —— 不参与判定`);
 
