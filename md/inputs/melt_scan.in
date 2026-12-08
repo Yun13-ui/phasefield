@@ -58,8 +58,12 @@ variable        RAMP_PS     index 2.0
 variable        holdSteps   equal round(${HOLD_PS}*1000)
 variable        measSteps   equal round(${MEAS_PS}*1000)
 variable        rampSteps   equal round(${RAMP_PS}*1000)
-# 阶梯数：按 500 K 一段切，至少 1 段
-variable        nRamp       equal max(1,ceil((${TEMP}-300.0)/500.0))
+# 阶梯数：按 500 K 一段切，至少 1 段。
+# ⚠️ LAMMPS 的 equal 公式**没有 max()/min()**（有 if()）：
+#    写 max(1,x) 会报
+#      ERROR: Variable nRamp: Invalid special function max() in variable formula
+#    (src/variable.cpp:4587)。必须写成 if(cond,a,b) 形式。
+variable        nRamp       equal if((${TEMP}-300.0)/500.0<1,1,ceil((${TEMP}-300.0)/500.0))
 variable        dT          equal (${TEMP}-300.0)/${nRamp}
 
 read_data       sio2.data
