@@ -23,6 +23,10 @@ pair_coeff      * * Si-O.tersoff Si O
 neighbor        2.0 bin
 neigh_modify    delay 0 every 1 check yes
 
+# compute rdf cutoff 8.0 + skin 2.0 = 10.0，必须大于 ghost 范围（默认 = 截断+skin）
+# 否则报 "cutoff plus skin exceeds ghost atom range"
+comm_modify     cutoff 6.0
+
 thermo_style    custom step temp pe ke etotal press density atoms
 thermo          500
 thermo_modify   flush yes
@@ -44,7 +48,9 @@ reset_timestep  0
 fix             prod all nvt temp 300.0 300.0 0.1
 
 # 四对：Si-Si, Si-O, O-Si, O-O（LAMMPS 语法是类型对，不是距离范围）
-compute         rdf all rdf 300 1 1 1 2 2 1 2 2 cutoff 8.0
+# ghost 范围 = tersoff 截断 + skin ≈ 4.8 Å。RDF cutoff 必须 < 它
+# 4.0 Å 已覆盖 Si-O(1.62)、O-O(2.63)、Si-Si(3.10) 三个近邻峰
+compute         rdf all rdf 300 1 1 1 2 2 1 2 2 cutoff 4.0
 fix             rdfx all ave/time 100 1 100 c_rdf[*] file rdf.dat mode vector
 
 # coord/atom 是 per-atom 量，必须先用 compute reduce 聚合才能给 fix ave/time
