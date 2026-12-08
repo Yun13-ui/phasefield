@@ -10,7 +10,16 @@ name: md-meltpoint
 #   猜温度 = 地基不稳。所以先把这个数测出来。
 #
 # 方法：温度矩阵并行，每个点独立跑 melt_scan.in（打乱晶格提供成核点 +
-#       NPT 常压加热 + MSD 测扩散），然后汇总 D(T) 找熔化温度。
+#       阶梯升温 NPT 常压 + 键拓扑测流动），然后汇总 partners(T) 找熔化温度。
+#
+# 🔴 判据换过一次（A18/A19），这是本 workflow 最重要的历史：
+#   最初用 MSD > 5 Å² 判液体，结果 7 个温度点（2000~4000 K）全部报"固体"。
+#   那不是体系没熔，是**判据对 SiO2 根本不适用**：SiO2 是网络液体，
+#   2000 K 时黏度 ~10^6 Pa·s，Si 自扩散系数 D ~10^-17 m²/s，
+#   10 ps 内 MSD ≈ 6e-4 Å² —— 比热振动小 3 个数量级。
+#   即使真熔了，MSD 也永远判不出来。
+#   现在改用「每个 Si 整条轨迹见过的不同 O 数」= 键拓扑判据，
+#   对网络液体灵敏，且不需要原子真的跑远。详见 meltpoint_point.mjs。
 #
 # 注意：这给的是**有残余过热的熔化温度上界**，不是严格熔点。
 #       严格熔点要固液共存法。但对"制备玻璃需要确定熔透的温度"够用，
@@ -25,15 +34,15 @@ on:
         required: true
       temps:
         description: '温度列表，逗号分隔 (K)'
-        default: '2000,2500,3000,3500,4000,4500'
+        default: '2000,2500,3000,3500,4000,4500,5000,6000'
         required: true
       hold_ps:
-        description: '每个温度的加热平衡时长 (ps)'
+        description: '每个温度在目标温度恒温平衡的时长 (ps)'
         default: '20'
         required: true
       meas_ps:
-        description: 'MSD 测量时长 (ps)'
-        default: '10'
+        description: '轨迹采样时长 (ps)，用于算键拓扑；20 ps = 100 帧'
+        default: '20'
         required: true
 
 jobs:
@@ -107,7 +116,9 @@ jobs:
           path: |
             md/point-${{ matrix.temp }}.json
             md/msd.dat
+            md/traj.dump
             md/md.log
+            md/final.data
           if-no-files-found: warn
 
   summarize:

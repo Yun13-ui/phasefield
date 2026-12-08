@@ -1,18 +1,73 @@
-// meltpoint_point.mjs -- 分析单个温度点的 MSD，判断是否熔化
+// meltpoint_point.mjs -- 分析单个温度点，判断熔化程度
 //
 // 用法：node meltpoint_point.mjs <TEMP>
-// 输入：msd.dat（melt_scan.in 产出）、md.log
+// 输入：traj.dump（melt_scan.in 测量段）、msd.dat、md.log
 // 输出：point-<TEMP>.json
 //
-// 判据（与 analyze_md.mjs / verify_md.mjs 保持一致，但独立实现）：
-//   MSD(t) = 6·D·t，取后 50% 线性区拟合
-//   液体：D > 0.01e-9 m²/s 且 MSD(10ps) > 5 Å²
-//   固体：MSD 饱和（斜率≈0），D ≈ 0
+// ============================================================================
+// 为什么判据不是 MSD（A18）
+// ============================================================================
+// SiO2 是**网络液体**：每个 Si 连 4 个 O、每个 O 桥接 2 个 Si，
+// 整个体系是一个无限连通的网络。真 SiO2 熔体在 2000 K 的黏度约 10^6 Pa·s
+// （水的 10^9 倍），Si 自扩散系数 D ~ 10^-17 m^2/s。
+// 10 ps 内 MSD = 6·D·t ≈ 6e-4 Å² —— 比热振动幅度（~0.5 Å²）小 3 个数量级。
 //
-// 关键区别：这里**必须**能容忍"MSD 饱和"这种情况。
-//   run #10 的 msd.dat 就是这样：0→0.7→1.2→1.39→1.33→...→1.16，
-//   先涨后平，斜率拟合出来是负的。旧代码没检查这一点，
-//   会把饱和曲线当成"扩散很慢"而不是"根本没熔"。
+// 也就是说：**即使体系真的熔化了，MSD 判据也永远判不出来。**
+// 之前用的 "MSD(末) > 5 Å²" 阈值是从 Ar 这类简单液体借来的。
+// 阈值本身没错，错在拿它判网络液体 —— 这属于"用错判据"，
+// 不是"阈值没调好"，所以不能靠调阈值解决。
+// MSD 仍然计算并写进 json，但**不参与判定**，只作诊断参考。
+//
+// ============================================================================
+// 主判据：每个 Si「见过的不同 O 数」的**后期增长率**
+// ============================================================================
+// 为什么用增长率而不是绝对个数：
+//   固体的 partners 会**迅速饱和** —— 4 个找齐就停（振动偶尔抖进一个第 5 个，
+//   但抖进来的会被记住，所以绝对值会随轨迹变长缓慢抬升）。
+//   液体的 partners 会**持续线性增长** —— 不断换到新伙伴。
+//
+//   实测（100 帧，cutoff 2.2，真实 bent 结构 + 可控热扰动）：
+//     情形              末值   半程   后期斜率/帧  键存活
+//     固体 amp0.10      4.00   4.00    0.0000     100%
+//     固体 amp0.15      4.00   4.00    0.0000      99%
+//     固体 amp0.25      4.00   4.00    0.0002      95%
+//     固体 amp0.35      4.24   4.15    0.0016      85%
+//     慢扩散 w0.02      4.00   4.00    0.0000      97%
+//     慢扩散 w0.05      4.04   4.01    0.0007      82%
+//     慢扩散 w0.08      4.43   4.09    0.0073      64%
+//     快扩散 w0.12      5.49   4.57    0.0185      46%
+//     快扩散 w0.20      8.49   6.14    0.0476      19%
+//     极快 w0.35       15.60  10.00    0.1131       5%
+//
+//   固体最大 0.0016 vs 液体最小 0.0185 —— **差 11.6 倍**，中间有清楚的空档。
+//   而绝对值在长轨迹下会被假信号抬高（100 帧的 amp0.35 固体末值 4.24，
+//   50 帧时只有 4.28 但半程 4.15 —— 绝对值随帧数漂，斜率不漂）。
+//
+// ============================================================================
+// cutoff 必须选在 Si-O RDF 的第一间隙里（这是判据的地基）
+// ============================================================================
+// 从 run #10 的 251 窗时间平均 RDF 实测（/tmp/art2/rdf.dat）：
+//     Si-O 第一峰  r = 1.633 Å  g = 40.06
+//     峰后极小     r = 1.793 Å  g = 0.00
+//     之后 g 严格为 0 一直到 r = 3.0 Å
+//
+// 即晶体里 1.8~3.0 Å 完全没有任何原子。所以 cutoff 取 2.2 Å 时，
+// 平衡键长 1.61 Å 到 cutoff 有 0.59 Å 余量，热振动（0.15~0.25 Å/轴）
+// 不会把键抖出去。
+//
+// 反例（实测）：cutoff 取 2.0 Å 时余量只有 0.39 Å，振幅 0.15 Å 的
+// **纯振动固体**就会报出 30.9% 的"键交换率"、16.9% 的"配位数缺陷"
+// —— 全部是 cutoff 噪声，拓扑根本没变。
+//
+// ============================================================================
+// 判据是**连续谱**，不是二值
+// ============================================================================
+// 三个档位（按后期斜率）：
+//     slope <= 0.003 /帧    solid     邻居冻结（晶体 / 玻璃）
+//     0.003 ~ 0.012         softening 部分流动（软化区 / 高黏度网络液体）
+//     > 0.012               liquid    显著流动（真熔体）
+// 副判据 bondSurvival（帧0 的键到末帧还剩多少）做交叉验证。
+// partners 的绝对值也报出来（固体基线 4.00），但**不用它判定**。
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 
@@ -26,76 +81,325 @@ function fail(msg) {
   console.error(`❌ ${msg}`);
   const out = { temp: TEMP, melted: false, error: msg };
   writeFileSync(`point-${TEMP}.json`, JSON.stringify(out, null, 2));
-  process.exit(1);
+  process.exit(2);
 }
 
-// ---------- 读 msd.dat ----------
-// 格式：TimeStep MSD（LAMMPS fix ave/time 输出），# 开头是注释
-if (!existsSync('msd.dat')) fail('没有 msd.dat');
+// 斜率格式化：0.0016 → "0.0016"，0.00004 → "4.0e-5"
+const fmtSlope = (s) => {
+  if (!Number.isFinite(s)) return 'NaN';
+  const a = Math.abs(s);
+  if (a === 0) return '0.0000';
+  if (a >= 1e-3) return s.toFixed(4);
+  return s.toExponential(1);
+};
 
-const pts = [];
-for (const l of readFileSync('msd.dat', 'utf8').split('\n')) {
-  if (/^\s*#/.test(l) || !l.trim()) continue;
-  const p = l.trim().split(/\s+/).map(Number);
-  if (p.length < 2 || p.some(x => !Number.isFinite(x))) continue;
-  pts.push([p[0], p[1]]);
+// ============================================================================
+// dump 解析
+// ============================================================================
+function parseDump(path) {
+  const lines = readFileSync(path, 'utf8').split('\n');
+  const frames = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (!/^ITEM:\s*TIMESTEP/.test(lines[i])) { i++; continue; }
+    const timestep = Number(lines[i + 1].trim());
+
+    let j = i + 1;
+    while (j < lines.length && !/^ITEM:\s*NUMBER OF ATOMS/.test(lines[j])) j++;
+    if (j >= lines.length) break;
+    const n = Number(lines[j + 1].trim());
+
+    while (j < lines.length && !/^ITEM:\s*BOX BOUNDS/.test(lines[j])) j++;
+    if (j >= lines.length) break;
+    const bx = lines[j + 1].trim().split(/\s+/).map(Number);
+    const by = lines[j + 2].trim().split(/\s+/).map(Number);
+    const bz = lines[j + 3].trim().split(/\s+/).map(Number);
+
+    while (j < lines.length && !/^ITEM:\s*ATOMS/.test(lines[j])) j++;
+    if (j >= lines.length) break;
+    const header = lines[j].trim().split(/\s+/).slice(2);   // 去掉 "ITEM:" "ATOMS"
+    const col = {};
+    header.forEach((h, k) => { col[h] = k; });
+    // 支持缩放坐标（dump_modify scale yes 时列名是 xs/ys/zs，需乘盒子长）
+    // 和未缩放的 xu/yu/zu（列名不同但语义等价）
+    const pick = (names) => {
+      for (const nm of names) if (col[nm] !== undefined) return { key: nm, scaled: nm.endsWith('s') && nm.length === 2 };
+      return null;
+    };
+    const cx = pick(['x', 'xu', 'xs']);
+    const cy = pick(['y', 'yu', 'ys']);
+    const cz = pick(['z', 'zu', 'zs']);
+    if (!cx || !cy || !cz) {
+      fail(`traj.dump 的 ATOMS 行缺少坐标列（实际列：${header.join(',')}；需要 x/y/z 或 xu/yu/zu 或 xs/ys/zs）`);
+    }
+    if (col.id === undefined || col.type === undefined) {
+      fail(`traj.dump 的 ATOMS 行缺少 id/type 列（实际列：${header.join(',')}）`);
+    }
+
+    const Lx = bx[1] - bx[0], Ly = by[1] - by[0], Lz = bz[1] - bz[0];
+    const atoms = new Array(n);
+    for (let k = 0; k < n; k++) {
+      const line = lines[j + 1 + k];
+      if (line === undefined) fail(`traj.dump 被截断：帧声明 ${n} 个原子，但只读到 ${k} 行`);
+      const p = line.trim().split(/\s+/);
+      if (p.length < header.length) fail(`traj.dump 第 ${j + 1 + k + 1} 行列数不足（${p.length} < ${header.length}）`);
+      const gx = +p[col[cx.key]], gy = +p[col[cy.key]], gz = +p[col[cz.key]];
+      if (!Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(gz)) {
+        fail(`traj.dump 第 ${j + 1 + k + 1} 行坐标不是数字`);
+      }
+      atoms[k] = {
+        id: +p[col.id], type: +p[col.type],
+        x: cx.scaled ? bx[0] + gx * Lx : gx,
+        y: cy.scaled ? by[0] + gy * Ly : gy,
+        z: cz.scaled ? bz[0] + gz * Lz : gz,
+      };
+    }
+    frames.push({
+      timestep,
+      box: [[bx[0], bx[1]], [by[0], by[1]], [bz[0], bz[1]]],
+      atoms,
+    });
+    i = j + 1 + n;
+  }
+  return frames;
 }
-if (pts.length < 20) fail(`msd.dat 只有 ${pts.length} 个点，不够拟合`);
 
-// ---------- 拟合后 50% ----------
-const half = Math.floor(pts.length / 2);
-const seg = pts.slice(half);
-const n = seg.length;
-let sx = 0, sy = 0, sxx = 0, sxy = 0;
-for (const [t, m] of seg) { sx += t; sy += m; sxx += t * t; sxy += t * m; }
-const denom = n * sxx - sx * sx;
-if (Math.abs(denom) < 1e-12) fail('拟合分母为 0');
-const slope = (n * sxy - sx * sy) / denom;      // Å²/step
-const intercept = (sy - slope * sx) / n;
+// ============================================================================
+// 每帧 Si -> {O 邻居 id}，格点分箱 + 最小镜像，O(N)
+// ============================================================================
+function neighborSets(frame, cutoff) {
+  const [bx, by, bz] = frame.box;
+  const Lx = bx[1] - bx[0], Ly = by[1] - by[0], Lz = bz[1] - bz[0];
+  const nc = Math.max(1, Math.floor(Math.min(Lx, Ly, Lz) / cutoff));
+  const nx = nc, ny = nc, nz = nc;
+  const cw = [Lx / nx, Ly / ny, Lz / nz];
 
-// R²
-const ybar = sy / n;
-const ssTot = seg.reduce((s, q) => s + (q[1] - ybar) ** 2, 0);
-const ssRes = seg.reduce((s, q) => s + (q[1] - (slope * q[0] + intercept)) ** 2, 0);
-const r2 = ssTot > 1e-12 ? 1 - ssRes / ssTot : 1;
+  const cellIdx = (a) => {
+    const cx = Math.min(nx - 1, Math.floor(((a.x - bx[0]) % Lx + Lx) % Lx / cw[0]));
+    const cy = Math.min(ny - 1, Math.floor(((a.y - by[0]) % Ly + Ly) % Ly / cw[1]));
+    const cz = Math.min(nz - 1, Math.floor(((a.z - bz[0]) % Lz + Lz) % Lz / cw[2]));
+    return (cx * ny + cy) * nz + cz;
+  };
 
-const tStart = pts[0][0], tEnd = pts[pts.length - 1][0];
-const msdEnd = pts[pts.length - 1][1];
-const msdMax = Math.max(...pts.map(p => p[1]));
-const spanPs = (tEnd - tStart) / 1000;          // dt = 0.001 ps
-const dAngFs = slope / 6;                       // Å²/fs
-const D = dAngFs * 1e4;                         // 1e-9 m²/s
+  const grid = new Map();
+  for (const a of frame.atoms) {
+    const c = cellIdx(a);
+    let g = grid.get(c);
+    if (!g) { g = []; grid.set(c, g); }
+    g.push(a);
+  }
 
-// ---------- 判据 ----------
-// 三重条件，任一不满足就是固体：
-//   1. 后段斜率必须为正（饱和曲线斜率为负或≈0）
-//   2. D 要够大
-//   3. 末态 MSD 要够大（真液体 10 ps 能走 5 Å² 以上）
-const reasons = [];
-if (slope <= 0) reasons.push(`后段斜率为 ${slope.toExponential(2)} Å²/step（≤0，MSD 已饱和，是热振动不是扩散）`);
-if (!(D > 0.01)) reasons.push(`D = ${D.toExponential(2)}×10⁻⁹ m²/s 太小`);
-if (!(msdEnd > 5.0)) reasons.push(`MSD(末) 仅 ${msdEnd.toFixed(2)} Å²（液体应 >5）`);
+  const mic = (dx, dy, dz) => [
+    dx - Lx * Math.round(dx / Lx),
+    dy - Ly * Math.round(dy / Ly),
+    dz - Lz * Math.round(dz / Lz),
+  ];
 
-const melted = reasons.length === 0;
+  const cut2 = cutoff * cutoff;
+  const sets = new Map();
+
+  for (const a of frame.atoms) {
+    if (a.type !== 1) continue;
+    const cx = Math.min(nx - 1, Math.floor(((a.x - bx[0]) % Lx + Lx) % Lx / cw[0]));
+    const cy = Math.min(ny - 1, Math.floor(((a.y - by[0]) % Ly + Ly) % Ly / cw[1]));
+    const cz = Math.min(nz - 1, Math.floor(((a.z - bz[0]) % Lz + Lz) % Lz / cw[2]));
+    const s = new Set();
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const gx = (cx + ox + nx) % nx, gy = (cy + oy + ny) % ny, gz = (cz + oz + nz) % nz;
+          const g = grid.get((gx * ny + gy) * nz + gz);
+          if (!g) continue;
+          for (const b of g) {
+            if (b.type !== 2) continue;
+            const [dx, dy, dz] = mic(b.x - a.x, b.y - a.y, b.z - a.z);
+            if (dx * dx + dy * dy + dz * dz < cut2) s.add(b.id);
+          }
+        }
+      }
+    }
+    sets.set(a.id, s);
+  }
+  return sets;
+}
+
+// ============================================================================
+// 拓扑量
+// ============================================================================
+function topologyStats(frames, cutoff) {
+  const perFrame = frames.map(f => neighborSets(f, cutoff));
+
+  // (1) 每个 Si 在整条轨迹里见过的**不同** O 数，逐帧累积成曲线
+  const partners = new Map();
+  for (const m of perFrame) {
+    for (const [sid, s] of m) {
+      let p = partners.get(sid);
+      if (!p) { p = new Set(); partners.set(sid, p); }
+      for (const o of s) p.add(o);
+    }
+  }
+  let psum = 0, pcnt = 0;
+  for (const [, p] of partners) { psum += p.size; pcnt++; }
+  const distinctPartners = pcnt ? psum / pcnt : NaN;
+
+  // 逐帧累积曲线：curve[k] = 第 k 帧时，平均每个 Si 已见过的不同 O 数
+  const seen = new Map();
+  for (const sid of partners.keys()) seen.set(sid, new Set());
+  const curve = [];
+  for (const m of perFrame) {
+    for (const [sid, s] of m) {
+      const acc = seen.get(sid);
+      if (!acc) continue;
+      for (const o of s) acc.add(o);
+    }
+    let t = 0, c = 0;
+    for (const [, acc] of seen) { t += acc.size; c++; }
+    curve.push(c ? t / c : NaN);
+  }
+
+  // 后期斜率：只拟合后半段（前半段是"找齐 4 个"的饱和过程，不是流动）
+  const half = Math.floor(curve.length / 2);
+  const seg = curve.slice(half);
+  const nn = seg.length;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let k = 0; k < nn; k++) {
+    const x = k, y = seg[k];
+    sx += x; sy += y; sxx += x * x; sxy += x * y;
+  }
+  const den = nn * sxx - sx * sx;
+  const growthSlope = Math.abs(den) < 1e-12 ? NaN : (nn * sxy - sx * sy) / den;
+
+  // (2) 键存活率：帧 0 就存在的 Si-O 键，到末帧还剩多少（副判据）
+  let lifetime = NaN;
+  if (perFrame.length >= 2) {
+    const first = perFrame[0], last = perFrame[perFrame.length - 1];
+    let born = 0, alive = 0;
+    for (const [sid, s] of first) {
+      const l = last.get(sid);
+      if (!l) continue;
+      for (const o of s) { born++; if (l.has(o)) alive++; }
+    }
+    lifetime = born ? alive / born : NaN;
+  }
+
+  // (3) 配位数缺陷率（诊断用）
+  let defect = 0, cells = 0;
+  for (const m of perFrame) {
+    for (const [, s] of m) { cells++; if (s.size !== 4) defect++; }
+  }
+  const cnDefect = cells ? defect / cells : NaN;
+
+  return { distinctPartners, growthSlope, curve, lifetime, cnDefect, nFrames: perFrame.length };
+}
+
+// ============================================================================
+// 主流程
+// ============================================================================
+if (!existsSync('traj.dump')) fail('没有 traj.dump（melt_scan.in 的测量段应产出它）');
+const frames = parseDump('traj.dump');
+if (frames.length < 3) fail(`traj.dump 只有 ${frames.length} 帧，不够算拓扑`);
+
+// 主 cutoff 2.2 Å（Si-O RDF 第一间隙中部）；另扫 2.0 / 2.4 检查结论稳健性
+const CUT_MAIN = 2.2;
+const CUTS = [2.0, 2.2, 2.4];
+const scan = {};
+for (const c of CUTS) scan[c] = topologyStats(frames, c);
+const main = scan[CUT_MAIN];
+
+// 判据档位（按后期斜率，单位：个新 O / 帧）
+const S_SOLID = 0.003;     // <= 此值：邻居冻结
+const S_LIQUID = 0.012;    // >  此值：显著流动
+
+const slopeOf = (s) => s.growthSlope;
+let state, melted, verdictText;
+if (!(main.growthSlope > S_SOLID)) {
+  state = 'solid';
+  melted = false;
+  verdictText = `固态/玻璃：partners 后期增长率 ${fmtSlope(main.growthSlope)}/帧（≤${S_SOLID}），邻居集合冻结；全程只见过 ${main.distinctPartners.toFixed(2)} 个不同 O`;
+} else if (main.growthSlope <= S_LIQUID) {
+  state = 'softening';
+  melted = false;
+  verdictText = `部分流动：partners 后期增长率 ${fmtSlope(main.growthSlope)}/帧（${S_SOLID}~${S_LIQUID}），高黏度网络液体/软化；共见过 ${main.distinctPartners.toFixed(2)} 个不同 O`;
+} else {
+  state = 'liquid';
+  melted = true;
+  verdictText = `显著流动：partners 后期增长率 ${fmtSlope(main.growthSlope)}/帧（>${S_LIQUID}），共见过 ${main.distinctPartners.toFixed(2)} 个不同 O`;
+}
+
+// 交叉验证：增长率高但 survival 也高 = 抖动假信号
+const crossCheck = [];
+if (main.growthSlope > S_SOLID && main.lifetime > 0.85) {
+  crossCheck.push(`⚠️ 增长率偏高但帧0 键存活率仍 ${(main.lifetime * 100).toFixed(0)}% —— 更像大振幅振动而非真换邻居`);
+}
+if (!(main.growthSlope > S_SOLID) && main.lifetime < 0.7) {
+  crossCheck.push(`⚠️ 增长率低但键存活率仅 ${(main.lifetime * 100).toFixed(0)}% —— 键在断但接回同一批 O（局部重排）`);
+}
+
+// cutoff 稳健性：只看**档位判定会不会翻转**。
+// 不用"数值变化幅度"当判据 —— 液体里距离分布是连续的，
+// partners 随 cutoff 从 8.3 涨到 9.6 是物理的（不是噪声）。
+// 真正要防的是"换个 cutoff 结论就从固态变液体"。
+const stateOf = (s) => !(s.growthSlope > S_SOLID) ? 'solid' : s.growthSlope <= S_LIQUID ? 'softening' : 'liquid';
+const states = CUTS.map(c => stateOf(scan[c]));
+const cutoffSensitive = new Set(states).size > 1;
+
+// ---------- MSD（只作诊断，不参与判定）----------
+let msd = null;
+if (existsSync('msd.dat')) {
+  const pts = [];
+  for (const l of readFileSync('msd.dat', 'utf8').split('\n')) {
+    if (/^\s*#/.test(l) || !l.trim()) continue;
+    const p = l.trim().split(/\s+/).map(Number);
+    if (p.length < 2 || p.some(x => !Number.isFinite(x))) continue;
+    pts.push([p[0], p[1]]);
+  }
+  if (pts.length >= 20) {
+    const half = Math.floor(pts.length / 2);
+    const seg = pts.slice(half);
+    const n = seg.length;
+    let sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const [t, m] of seg) { sx += t; sy += m; sxx += t * t; sxy += t * m; }
+    const denom = n * sxx - sx * sx;
+    const slope = Math.abs(denom) < 1e-12 ? NaN : (n * sxy - sx * sy) / denom;
+    msd = {
+      nPoints: pts.length,
+      msdEnd: +pts[pts.length - 1][1].toFixed(3),
+      msdMax: +Math.max(...pts.map(p => p[1])).toFixed(3),
+      slope: Number.isFinite(slope) ? +slope.toExponential(3) : null,
+      D_1e9m2s: Number.isFinite(slope) ? +(slope / 6 * 1e4).toExponential(3) : null,
+    };
+  }
+}
 
 const out = {
   temp: TEMP,
+  state,
   melted,
-  msdEnd: +msdEnd.toFixed(3),
-  msdMax: +msdMax.toFixed(3),
-  spanPs: +spanPs.toFixed(1),
-  slope: +slope.toExponential(3),
-  fitR2: +r2.toFixed(4),
-  D_1e9m2s: +D.toExponential(3),
-  nPoints: pts.length,
-  reasons: melted ? [] : reasons,
+  verdict: verdictText,
+  criterion: 'distinct-O-partners-growth-slope',
+  cutoffMain: CUT_MAIN,
+  distinctPartners: +main.distinctPartners.toFixed(3),
+  growthSlope: Number.isFinite(main.growthSlope) ? +main.growthSlope.toExponential(3) : null,
+  bondSurvival: +main.lifetime.toFixed(4),
+  cnDefect: +main.cnDefect.toFixed(5),
+  nFrames: main.nFrames,
+  thresholds: { solidMaxSlope: S_SOLID, liquidMinSlope: S_LIQUID },
+  cutoffScan: Object.fromEntries(CUTS.map(c => [c, {
+    partners: +scan[c].distinctPartners.toFixed(3),
+    slope: Number.isFinite(scan[c].growthSlope) ? +scan[c].growthSlope.toExponential(3) : null,
+    survival: +scan[c].lifetime.toFixed(3),
+    state: stateOf(scan[c]),
+  }])),
+  cutoffSensitive,
+  crossCheck,
+  msdDiagnostic: msd,
+  msdNote: 'MSD 不参与判定：SiO2 是网络液体，D~1e-17 m²/s，10 ps 内 MSD≈6e-4 Å²，比热振动小 3 个数量级',
 };
 
 // ---------- 从 md.log 补密度/压强 ----------
 try {
   const log = readFileSync('md.log', 'utf8');
   const lines = log.split('\n');
-  // 找最后一个 thermo 表头，然后取其后所有数值行
   let hi = -1, cols = [];
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*Step\s+Temp\s+PotEng/.test(lines[i])) {
@@ -113,7 +417,6 @@ try {
       rows.push(nums);
     }
     if (rows.length) {
-      // 跳过前 20% 平衡期
       const tail = rows.slice(Math.floor(rows.length * 0.2));
       const avg = (name) => {
         const k = cols.indexOf(name);
@@ -126,17 +429,20 @@ try {
       out.tempActual = +(avg('Temp') ?? NaN).toFixed(1) || null;
     }
   }
-} catch { /* log 缺失不影响熔化判定 */ }
+} catch { /* log 缺失不影响判定 */ }
 
 writeFileSync(`point-${TEMP}.json`, JSON.stringify(out, null, 2));
 
-const tag = melted ? '✅ 液体' : '❌ 固体';
-console.log(`${tag}  T=${TEMP} K  MSD(末)=${out.msdEnd} Å²  D=${out.D_1e9m2s}×10⁻⁹ m²/s  R²=${out.fitR2}`);
-if (!melted) for (const r of reasons) console.log(`     - ${r}`);
+const icon = state === 'liquid' ? '🔥 液体' : state === 'softening' ? '🟡 软化' : '🧊 固体';
+console.log(`${icon}  T=${TEMP} K  partners=${out.distinctPartners}  bondSurvival=${(out.bondSurvival * 100).toFixed(1)}%  cnDefect=${(out.cnDefect * 100).toFixed(1)}%  (${out.nFrames} 帧)`);
+console.log(`     ${verdictText}`);
+console.log(`     cutoff 扫描 partners: ${CUTS.map(c => `${c}→${scan[c].distinctPartners.toFixed(2)}`).join('  ')}${cutoffSensitive ? '  ⚠️ 对 cutoff 敏感' : ''}`);
+for (const c of crossCheck) console.log(`     ${c}`);
+if (msd) console.log(`     [诊断] MSD(末)=${msd.msdEnd} Å²  D=${msd.D_1e9m2s}×10⁻⁹ m²/s —— 不参与判定`);
 
 // 注意：**不用非零退出码**。
 // "这个温度没熔化"是合法的科学结果，不是 CI 失败 —— 温度扫描本来就是要
 // 找出"从哪个温度开始熔化"。如果这里 exit 1，summarize job 就永远不会跑，
 // 整条熔化曲线拿不到，扫描失去意义。
-// 真正的失败（缺 msd.dat、点数不够）仍然由上面的 fail() exit 2。
+// 真正的失败（缺 traj.dump、帧数不够）仍然由上面的 fail() exit 2。
 process.exit(0);

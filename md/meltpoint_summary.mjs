@@ -4,16 +4,18 @@
 // 输入：point-<T>.json（每个温度点一个）
 // 输出：melting-curve.json / melting-curve.txt
 //
+// 判据来源：见 meltpoint_point.mjs 顶部注释（键拓扑，不是 MSD）。
+// 这里只做汇总，判据本身在 point 脚本里独立算好。
+//
 // 判读逻辑：
-//   按温度排序，找**第一个 melted=true 的点**（T_melt_hi）和它前一个点（T_melt_lo）。
+//   按温度排序，找**第一个 state=liquid 的点**（T_hi）和它前面最后一个非 liquid 的点（T_lo）。
 //   真实熔点在这个区间内。
 //   之所以是区间而不是一个数：等温加热法有残余过热，
 //   第一个"确实熔了"的温度必然 ≥ 真实熔点。
-//   要更准就再在区间内插点细化。
 //
-//   另外报告 D(T) 曲线本身 —— 熔化点应该表现为 D 的**突变**
-//   （晶体 D≈0，液体 D~1e-9 m²/s，差 3 个数量级）。
-//   如果 D 是连续缓慢增长而不是跳变，说明要么采样不够，要么体系在过冷/过热区。
+//   三个档位：solid（邻居冻结）/ softening（部分流动）/ liquid（显著流动）。
+//   softening 是真实存在的物理状态（玻璃化转变区、高黏度熔体），
+//   不能简单归到"固体"或"液体"里 —— 所以单独统计。
 
 import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,64 +47,77 @@ if (!pts.length) {
 }
 
 // ---------- 找熔点区间 ----------
+// state 缺失时回退到 melted 布尔（兼容旧产物）
+const stateOf = (p) => p.state ?? (p.melted ? 'liquid' : 'solid');
+
 let lo = null, hi = null;
 for (let i = 0; i < pts.length; i++) {
-  if (pts[i].melted) {
+  if (stateOf(pts[i]) === 'liquid') {
     hi = pts[i];
-    lo = i > 0 ? pts[i - 1] : null;
+    for (let k = i - 1; k >= 0; k--) {
+      if (stateOf(pts[k]) !== 'liquid') { lo = pts[k]; break; }
+    }
     break;
   }
 }
 
-const anyMelted = pts.some(p => p.melted);
-const allMelted = pts.every(p => p.melted);
+const anyLiquid = pts.some(p => stateOf(p) === 'liquid');
+const allLiquid = pts.every(p => stateOf(p) === 'liquid');
+const nSoft = pts.filter(p => stateOf(p) === 'softening').length;
 
 // ---------- 输出 ----------
 const lines = [];
-lines.push('='.repeat(72));
+lines.push('='.repeat(86));
 lines.push('Munetoh 2007 Tersoff 势 SiO2 熔化曲线（等温加热 + 成核种子）');
-lines.push('='.repeat(72));
+lines.push('判据：每个 Si 整条轨迹见过的不同 O 数（键拓扑，非 MSD）');
+lines.push('='.repeat(86));
 lines.push('');
-lines.push('  T(K)   判读    MSD(末)Å²      D(1e-9 m²/s)   R²     密度   压强(bar)');
-lines.push('  ' + '-'.repeat(68));
+lines.push('  T(K)   档位      partners  键存活率  CN缺陷  密度    压强(bar)   T实际   PE/atom');
+lines.push('  ' + '-'.repeat(82));
 for (const p of pts) {
-  const tag = p.melted ? '液体' : '固体';
-  const msd = Number.isFinite(p.msdEnd) ? p.msdEnd.toFixed(2).padStart(8) : '     n/a';
-  const d = Number.isFinite(p.D_1e9m2s) ? p.D_1e9m2s.toExponential(2).padStart(12) : '         n/a';
-  const r2 = Number.isFinite(p.fitR2) ? p.fitR2.toFixed(3).padStart(6) : '   n/a';
+  const st = stateOf(p);
+  const tag = st === 'liquid' ? '液体  ' : st === 'softening' ? '软化  ' : '固体  ';
+  const pt = Number.isFinite(p.distinctPartners) ? p.distinctPartners.toFixed(2).padStart(8) : '     n/a';
+  const sv = Number.isFinite(p.bondSurvival) ? (p.bondSurvival * 100).toFixed(0).padStart(7) + '%' : '    n/a';
+  const cd = Number.isFinite(p.cnDefect) ? (p.cnDefect * 100).toFixed(1).padStart(6) + '%' : '   n/a';
   const rho = Number.isFinite(p.density) ? p.density.toFixed(3).padStart(6) : '   n/a';
   const pr = Number.isFinite(p.pressureBar) ? p.pressureBar.toFixed(0).padStart(9) : '      n/a';
-  lines.push(`  ${String(p.temp).padStart(5)}  ${tag}  ${msd}   ${d}  ${r2}  ${rho}  ${pr}`);
+  const ta = Number.isFinite(p.tempActual) ? p.tempActual.toFixed(0).padStart(6) : '   n/a';
+  const pe = Number.isFinite(p.potEngPerAtom) ? p.potEngPerAtom.toFixed(3).padStart(8) : '     n/a';
+  lines.push(`  ${String(p.temp).padStart(5)}  ${tag}  ${pt}  ${sv}  ${cd}  ${rho}  ${pr}  ${ta}  ${pe}`);
 }
 lines.push('');
 
-if (allMelted) {
+if (allLiquid) {
   lines.push('⚠️  所有温度点都熔化了 —— 扫描下限太高。');
   lines.push('    降低 temps 下限重跑，才能定位熔点。');
-} else if (!anyMelted) {
-  lines.push('❌ 所有温度点都没熔化 —— 上限太低，或者成核种子不够。');
-  lines.push('    先提高 temps 上限重跑；若 4500 K 仍不熔，检查位移扰动是否生效。');
+} else if (!anyLiquid) {
+  lines.push('❌ 所有温度点都没到 liquid 档 —— 上限太低，或者势函数熔点确实很高。');
+  lines.push(`    有 ${nSoft} 个点落在 softening 档（部分流动），说明正在接近熔点。`);
+  lines.push('    提高 temps 上限重跑；若 6000 K 仍全是 solid，说明该势的 SiO2 极难熔化。');
 } else if (hi) {
-  lines.push(`📌 熔点区间: ${lo ? lo.temp + ' K（固体）' : '（最低点就已熔化）'} → ${hi.temp} K（液体）`);
-  lines.push(`   真实熔点在这两点之间。`);
-  lines.push(`   第一个"确定熔了"的温度 = ${hi.temp} K。`);
-  lines.push('');
-  lines.push('   注意：等温加热法有残余过热，所以这是**上界**。');
-  lines.push('   要更准就在这个区间内加密温度点重跑。');
+  lines.push(`📌 熔点区间: ${lo ? lo.temp + ' K（' + stateOf(lo) + '）' : '（最低点就已 liquid）'} → ${hi.temp} K（liquid）`);
+  lines.push('   真实熔点在这两点之间。等温加热法有残余过热，所以这是**上界**。');
+  if (nSoft) lines.push(`   其中 ${nSoft} 个点落在 softening 档 —— 这些点给出了软化的起始温度。`);
 }
 
-// D 的跳变检查 —— 熔化的物理特征
-const solid = pts.filter(p => !p.melted && Number.isFinite(p.D_1e9m2s));
-const liquid = pts.filter(p => p.melted && Number.isFinite(p.D_1e9m2s));
-if (solid.length && liquid.length) {
-  const maxSolidD = Math.max(...solid.map(p => p.D_1e9m2s));
-  const minLiquidD = Math.min(...liquid.map(p => p.D_1e9m2s));
+// partners 的单调性检查 —— 熔化应该表现为跃升
+const withP = pts.filter(p => Number.isFinite(p.distinctPartners));
+if (withP.length >= 3) {
   lines.push('');
-  lines.push(`   D 跳变: 固体侧最大 ${maxSolidD.toExponential(2)} → 液体侧最小 ${minLiquidD.toExponential(2)}`);
-  const ratio = maxSolidD > 0 ? minLiquidD / maxSolidD : Infinity;
-  lines.push(`   比值 ${Number.isFinite(ratio) ? ratio.toExponential(1) : '∞'}（真熔化应差 2~3 个数量级以上）`);
-  if (Number.isFinite(ratio) && ratio < 10) {
-    lines.push('   ⚠️ 跳变不明显 —— 可能处在过冷/过热区，或采样时间不够');
+  lines.push('  partners 随温度的变化（熔化应表现为跃升，不是缓慢爬升）：');
+  const minP = Math.min(...withP.map(p => p.distinctPartners));
+  const maxP = Math.max(...withP.map(p => p.distinctPartners));
+  lines.push(`    范围 ${minP.toFixed(2)} → ${maxP.toFixed(2)}（固体基线应为 4.00）`);
+  // 找最大单步跃升
+  let jump = 0, jumpAt = null;
+  for (let i = 1; i < withP.length; i++) {
+    const d = withP[i].distinctPartners - withP[i - 1].distinctPartners;
+    if (d > jump) { jump = d; jumpAt = [withP[i - 1].temp, withP[i].temp]; }
+  }
+  if (jumpAt) {
+    lines.push(`    最大跃升 ${jump.toFixed(2)} 发生在 ${jumpAt[0]} K → ${jumpAt[1]} K 之间`);
+    if (jump < 0.5) lines.push('    ⚠️ 没有明显跃升 —— 要么全程未熔，要么是连续软化（网络液体可能就是这样）');
   }
 }
 
@@ -130,7 +145,10 @@ writeFileSync(join(dir, 'melting-curve.txt'), txt);
 writeFileSync(join(dir, 'melting-curve.json'), JSON.stringify({
   points: pts,
   meltInterval: hi ? { loK: lo ? lo.temp : null, hiK: hi.temp } : null,
-  allMelted,
-  noneMelted: !anyMelted,
+  states: { solid: pts.filter(p => stateOf(p) === 'solid').map(p => p.temp),
+            softening: pts.filter(p => stateOf(p) === 'softening').map(p => p.temp),
+            liquid: pts.filter(p => stateOf(p) === 'liquid').map(p => p.temp) },
+  allLiquid,
+  noneLiquid: !anyLiquid,
   generatedAt: new Date().toISOString(),
 }, null, 2));

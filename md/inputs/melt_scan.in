@@ -43,7 +43,7 @@ boundary        p p p
 
 variable        TEMP        index 3000
 variable        HOLD_PS     index 20
-variable        MEAS_PS     index 10
+variable        MEAS_PS     index 20
 variable        SEED        index 12345
 variable        TDAMP       index 0.1
 # Pdamp 单位是时间（ps）。默认 1000*timestep = 1.0 ps。
@@ -120,11 +120,39 @@ jump            SELF ramp_loop
 fix             hold all npt temp ${TEMP} ${TEMP} ${TDAMP} iso 0.0 0.0 ${PDAMP}
 run             ${holdSteps}
 
-# ---------- 测扩散 ----------
+# ---------- 测量段 ----------
+# 同时测两件事：
+#   (1) MSD        —— 简单液体最直接的判据，但对 SiO2 **不适用**（见下）
+#   (2) 键拓扑交换 —— 真正能区分网络固体与网络液体的判据
+#
+# 🔴 为什么 MSD 对 SiO2 不适用（A18）：
+#   SiO2 是**网络液体**：每个 Si 连 4 个 O、每个 O 桥接 2 个 Si，
+#   整个体系是一个无限连通的网络。真 SiO2 熔体在 2000 K 的黏度
+#   约 10^6 Pa·s（水的 10^9 倍），Si 的自扩散系数 D ~ 10^-17 m^2/s。
+#   10 ps 内 MSD = 6·D·t ≈ 6e-4 Å² —— **比热振动幅度小 3 个数量级**。
+#   也就是说：即使体系真的熔化了，MSD 判据也永远判不出来。
+#   我之前用的"MSD(末) > 5 Å²"阈值是从 Ar 这类简单液体借来的，
+#   对网络液体是错的判据（阈值本身没错，错在拿它判网络液体）。
+#
+#   正确的判据是**键拓扑**：固体里 Si 的 4 个 O 邻居是冻结的；
+#   液体里 Si-O 键会不断断裂重组，邻居集合持续变化。
+#   这个量对网络液体同样灵敏，而且不需要原子真的跑很远。
+#
+#   实现：每 200 步 dump 一次坐标（20 ps = 100 帧），
+#   后处理脚本（meltpoint_point.mjs）逐帧算每个 Si 的 O 邻居集合，
+#   统计"整条轨迹里每个 Si 一共见过多少个不同的 O" = 主判据
+#   （固体恰好 4，液体持续增长；另报帧0键存活率做交叉验证）。
 reset_timestep  0
+
 compute         msd all msd com yes
 fix             msdf all ave/time 100 1 100 c_msd[4] file msd.dat
+
+dump            dmp all custom 200 traj.dump id type x y z
+dump_modify     dmp sort id
+
 run             ${measSteps}
+
+undump          dmp
 
 write_data      final.data
 
