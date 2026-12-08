@@ -14,19 +14,33 @@
 #   同密度（2.1745）、同原子数、同晶格，只差 O 在中点还是偏离中点，
 #   各做一次共轭梯度最小化，比能量。
 #
+# ⚠️ LAMMPS 变量陷阱（第一次跑就踩了，记在这里）：
+#   `variable e0 equal pe` 是**惰性**的 —— 它不在定义时求值，
+#   而是在**每次被引用时**重新求值。所以
+#       variable e0 equal pe
+#       minimize ...
+#       variable e1 equal pe
+#       print "E0=${e0} E1=${e1}"
+#   会打印出**同一个数**（两次都取最小化后的 pe）。
+#   而且 `variable de equal e1-e0` 还会报
+#       ERROR: Variable de: Invalid thermo keyword 'e1' in variable formula
+#   （公式解析器找不到 e1 就退回去当 thermo 关键字解析）。
+#
+#   正确做法：用**立即替换** $(...) 在需要的那一刻取值，
+#   所有算术交给后处理脚本（md/min_compare.mjs）做。
+#
 # 两段最小化：
 #   1. 固定盒子，只动原子   -> 纯几何弛豫，回答"这个密度下谁低"
 #   2. box/relax 允许盒子变形 -> 回答"各自的平衡体积和能量"
 #
 # 输入：sio2_<variant>.data
-# 输出：min_<variant>.data（末态结构）+ 日志里的 RESULT_* 行
+# 输出：min_<variant>_fixed.data / min_<variant>_relaxed.data + RESULT_* 行
 
 units           metal
 atom_style      atomic
 boundary        p p p
 
 variable        VARIANT index midpoint
-variable        PSTART  equal 0.0
 
 read_data       sio2_${VARIANT}.data
 
@@ -43,30 +57,17 @@ thermo_modify   flush yes
 
 timestep        0.001
 
+# 初始状态（在最小化之前立即取值）
+print           "RESULT_VARIANT variant=${VARIANT}"
+print           "RESULT_START pe0=$(pe:%.10g) press0=$(press:%.10g) vol0=$(vol:%.10g) rho0=$(density:%.10g)"
+
 # ---------- 阶段 1：固定盒子，原子弛豫 ----------
 min_style       cg
 min_modify      line quadratic dmax 0.1
 
-variable        e0      equal pe
-variable        p0      equal press
-variable        v0      equal vol
-
 minimize        1.0e-12 1.0e-12 20000 200000
 
-variable        e1      equal pe
-variable        p1      equal press
-# 注意：LAMMPS 的 print 只做 ${} 文本展开，不做算术 ——
-# "delta=${e1}-${e0}" 会原样打印成 "delta=-2500.0--2545.69"。
-# 所以差值和每原子能量必须先定义成 equal 变量。
-variable        de      equal e1-e0
-variable        natoms  equal atoms
-
-print           "RESULT_VARIANT variant=${VARIANT}"
-print           "RESULT_FIXED_E0 pe0=${e0}"
-print           "RESULT_FIXED_E1 pe1=${e1}"
-print           "RESULT_FIXED_DE delta=${de}"
-print           "RESULT_FIXED_P1 p1=${p1}"
-print           "RESULT_FIXED_VOL v=${v0}"
+print           "RESULT_FIXED pe1=$(pe:%.10g) press1=$(press:%.10g) vol1=$(vol:%.10g)"
 
 write_data      min_${VARIANT}_fixed.data
 
@@ -77,16 +78,6 @@ fix             relax all box/relax iso 0.0 vmax 0.001
 minimize        1.0e-12 1.0e-12 20000 200000
 unfix           relax
 
-variable        e2      equal pe
-variable        p2      equal press
-variable        v2      equal vol
-variable        rho2    equal density
-variable        pe2     equal e2/atoms
-
-print           "RESULT_RELAX_E2 pe2=${e2}"
-print           "RESULT_RELAX_P2 p2=${p2}"
-print           "RESULT_RELAX_VOL v2=${v2}"
-print           "RESULT_RELAX_DENSITY rho2=${rho2}"
-print           "RESULT_RELAX_PE_PER_ATOM pe_per_atom=${pe2}"
+print           "RESULT_RELAX pe2=$(pe:%.10g) press2=$(press:%.10g) vol2=$(vol:%.10g) rho2=$(density:%.10g) natoms=$(atoms)"
 
 write_data      min_${VARIANT}_relaxed.data
