@@ -10,18 +10,31 @@
 #   猜温度是不行的：温度低了熔不了，温度高了体系气化或势函数失效。
 #   正确做法是先把这个势的熔点量出来，再决定生产用什么温度。
 #
-# 方法（等温加热 + 成核种子，扫温度）：
+# 方法（阶梯升温 + 成核种子 + NPT，扫温度）：
 #   完美晶体在周期性边界下没有自由表面也没有缺陷，熔化无法成核，
 #   会一直"过热"到远高于真实熔点的温度（run #10 就是这个状态）。
 #   所以先用 displace_atoms random 打乱晶格提供成核点，
-#   再在 NPT 下等温加热，用 MSD 判是否变成液体。
+#   再在 NPT 下**阶梯**升温，用 MSD 判是否变成液体。
 #
 #   这一步得到的是"熔化温度的上界附近"（仍有残余过热），
 #   不是严格熔点。严格熔点要用固液共存法（two-phase）。
 #   但对本项目的用途（制备玻璃需要"确定熔透"的温度）已经够用，
 #   而且它是**实测值**，不是从文献借来的假设。
 #
-# 输入：sio2.data（make_sio2.mjs 生成）
+# 🔴 第二轮修的三个错（A17，见 AUDIT.md）：
+#   1. PDAMP 原来是 10.0 ps —— 太长了。Melchionna/Andersen 恒压器
+#      要求 Pdamp ≈ 100·dt ~ 1000·dt，即 0.1~1.0 ps。取 10 ps 时
+#      盒子的体积响应滞后于压强信号，形成**正反馈振荡**：
+#      4000 K 那一点实测体积在 9910→10468→9738 之间来回摆，
+#      压强在 −22539 ~ +19181 bar 之间跳，从来没稳定过。
+#      -> 改为 0.5 ps。
+#   2. 300 K 一步跳到 4000 K —— 熔化潜热瞬间释放，盒子来不及响应。
+#      实测 step 0 到 step 500 之间压强飙到 728548 bar。
+#      -> 改为阶梯升温（RAMP_STEP 步一段，每段先恒温 2 ps 再升）。
+#   3. TDAMP 0.1 与 PDAMP 10.0 差 100 倍 —— 温度耦合极快、压强极慢，
+#      两者解耦。现在 TDAMP 0.1 / PDAMP 0.5 只差 5 倍，量级匹配。
+#
+# 输入：sio2.data（make_sio2.mjs 生成，默认 bent 变体）
 # 输出：msd.dat（判液体）+ md.log + final.data
 
 units           metal
@@ -34,12 +47,20 @@ variable        MEAS_PS     index 10
 variable        SEED        index 12345
 variable        TDAMP       index 0.1
 # Pdamp 单位是时间（ps）。默认 1000*timestep = 1.0 ps。
-# 取 10.0 ps 让盒子能跟上固→液的体积变化，又不至于震荡。
-# （不要取几千 ps —— 那等于冻住体积，跟 NVT 一样，会重犯 run #10 的错。）
-variable        PDAMP       index 10.0
+# 0.5 ps = 500·dt，落在恒压器稳定区间内。
+# （不要取几千 ps —— 那等于冻住体积，跟 NVT 一样，会重犯 run #10 的错。
+#   也不要取 10 ps —— 会振荡，见上面的 A17。）
+variable        PDAMP       index 0.5
+# 阶梯升温：从 300 K 起，每 RAMP_PS 升一段，每段先恒温再继续。
+# 2 ps 一段 = 4 个 Pdamp（0.5 ps），盒子有时间跟上每一段的体积变化。
+variable        RAMP_PS     index 2.0
 
 variable        holdSteps   equal round(${HOLD_PS}*1000)
 variable        measSteps   equal round(${MEAS_PS}*1000)
+variable        rampSteps   equal round(${RAMP_PS}*1000)
+# 阶梯数：按 500 K 一段切，至少 1 段
+variable        nRamp       equal max(1,ceil((${TEMP}-300.0)/500.0))
+variable        dT          equal (${TEMP}-300.0)/${nRamp}
 
 read_data       sio2.data
 
@@ -56,17 +77,40 @@ thermo_modify   flush yes
 
 timestep        0.001
 
+# read_data 之后能量还没 tally，先算一遍受力（否则 $(pe) 会报
+# ERROR: Energy was not tallied on needed timestep）
+run             0 post no
+
 # ---------- 成核种子 ----------
-# 0.3 Å 随机位移 = 键长 1.55 Å 的 19%，不破坏短程结构但足以造出局部失配。
+# 0.3 Å 随机位移 = Si-O 键长 1.61 Å 的 19%，不破坏短程结构但足以造出局部失配。
 # 只扰动位置，不扰动速度 —— 随机初速度会被完美晶体平均掉，造不出成核点。
 velocity        all create 300.0 ${SEED} dist gaussian mom yes rot yes
 displace_atoms  all random 0.3 0.3 0.3 ${SEED} units box
 print           "RESULT_PERTURB 0.3 A random displacement applied"
 
-# ---------- 等温加热（NPT，常压）----------
+# ---------- 阶梯升温（NPT，常压）----------
 # 用 NPT 而不是 NVT：NVT 冻住体积会在升温时产生巨大压应力，
 # 而 SiO2 的 dT_m/dP > 0，压应力反过来把熔点推得更高（run #10 的坑）。
-fix             heat all npt temp ${TEMP} ${TEMP} ${TDAMP} iso 0.0 0.0 ${PDAMP}
+#
+# 为什么要阶梯：一次性从 300 K 跳到目标温度，体系在几百步内吸收全部
+# 熔化潜热，恒压器跟不上，盒子被惯性带过冲。分段后每段只升 dT，
+# 盒子有时间跟上，压强能稳定在 0 附近。
+#
+# loop 里的 T0 是变量（equal 变量每次引用重新求值），
+# 所以 `variable T0 equal 300.0+${i}*${dT}` 在每轮循环里给出不同的值。
+variable        i loop ${nRamp}
+label           ramp_loop
+variable        T0 equal 300.0+(${i}-1)*${dT}
+variable        T1 equal 300.0+${i}*${dT}
+print           "RESULT_RAMP seg=${i}/${nRamp} T=${T0}->${T1}"
+fix             heat all npt temp ${T0} ${T1} ${TDAMP} iso 0.0 0.0 ${PDAMP}
+run             ${rampSteps}
+unfix           heat
+next            i
+jump            SELF ramp_loop
+
+# ---------- 目标温度恒温（让体系充分熔化/平衡）----------
+fix             hold all npt temp ${TEMP} ${TEMP} ${TDAMP} iso 0.0 0.0 ${PDAMP}
 run             ${holdSteps}
 
 # ---------- 测扩散 ----------
@@ -77,14 +121,12 @@ run             ${measSteps}
 
 write_data      final.data
 
-# ---------- 汇总 ----------
-variable        rho     equal density
-variable        pnow    equal press
-variable        volnow  equal vol
-variable        pef     equal pe/atoms
-
+# ---------- 汇总（必须用立即替换 $(...)）----------
+# `variable rho equal density` 是惰性的，print 时取值正确，
+# 但为了和 min_compare.in 保持一致、避免踩坑，这里统一用 $(...)。
 print           "RESULT_TEMP target=${TEMP}"
-print           "RESULT_DENSITY rho=${rho}"
-print           "RESULT_PRESSURE p=${pnow}"
-print           "RESULT_VOLUME vol=${volnow}"
-print           "RESULT_ENERGY pe_per_atom=${pef}"
+print           "RESULT_DENSITY rho=$(density:%.10g)"
+print           "RESULT_PRESSURE p=$(press:%.10g)"
+print           "RESULT_VOLUME vol=$(vol:%.10g)"
+# pe 是**总**势能；per-atom 由后处理脚本除（LAMMPS 的 $(...) 不支持算术）
+print           "RESULT_ENERGY pe_total=$(pe:%.10g) natoms=$(atoms:%.0f)"

@@ -34,14 +34,18 @@
 // 用法: node make_sio2.mjs <n_cells> [variant] > sio2.data
 //   n_cells=2 -> 2x2x2 晶胞 = 64 Si + 128 O = 192 原子
 //   n_cells=3 -> 648 原子，n_cells=4 -> 1536 原子
-//   variant = midpoint（默认，Si-O-Si 严格 180°，教科书理想结构）
-//           | bent（O 偏离中点，Si-O-Si ~148.7°）
-//   保留两个变体的原因：180° 是"理想晶体学结构"，但它是势能面上的鞍点；
-//   148.7° 是实验观测角。到底哪个能量更低，必须让势函数自己回答，
-//   所以由 min-compare.in 在 0 K 下各做一次共轭梯度最小化来比较。
+//   variant = bent（默认，O 偏离中点，Si-O-Si ~148.7°）—— 势函数认可的基态
+//           | midpoint（O 在 Si-Si 键中点，Si-O-Si 严格 180°）—— 仅作对照
+//
+//   为什么默认 bent：0 K 最小化裁决（AUDIT.md A15/A16，CI run #3）——
+//     固定盒子下 midpoint 掉能严格 0.0000 eV（真驻点），
+//     但一放开盒子就膨胀 19.2%，密度掉到 1.8242（真实 SiO2 是 2.2）；
+//     bent 只膨胀 2.5%，密度 2.1212。
+//     能量差 0.1360 eV/atom，比 SiO2 的熔化潜热（~0.10 eV/atom）还大。
+//   -> 180° 是"体积撑出来的假极小值"，拿它当初始结构等于预装虚假应变能。
 
 const NC = parseInt(process.argv[2] || '2', 10);
-const VARIANT = (process.argv[3] || 'midpoint').toLowerCase();
+const VARIANT = (process.argv[3] || 'bent').toLowerCase();
 if (VARIANT !== 'midpoint' && VARIANT !== 'bent') {
   console.error(`❌ variant 只能是 midpoint 或 bent，收到 "${VARIANT}"`);
   process.exit(1);

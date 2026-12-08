@@ -80,7 +80,7 @@ jobs:
         run: node inputs/make_sio2.mjs ${{ inputs.cells }} > sio2.data
 
       - name: Verify initial crystal
-        run: node inputs/check_crystal.mjs sio2.data
+        run: node inputs/check_crystal.mjs sio2.data 1.610
 
       - name: Run melt scan at ${{ matrix.temp }} K
         run: |

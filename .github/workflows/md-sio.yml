@@ -81,7 +81,7 @@ jobs:
           # 独立脚本（不复用分析器代码）验证初始结构：
           #   Si 必须 100% 4 配位、O 必须 100% 2 配位、键角 109.47°
           # 这一关不过，后面"玻璃结构不合格"就无从归因。
-          node inputs/check_crystal.mjs sio2.data
+          node inputs/check_crystal.mjs sio2.data 1.610
 
       - name: Run MD
         run: |
