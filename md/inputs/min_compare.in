@@ -57,6 +57,13 @@ thermo_modify   flush yes
 
 timestep        0.001
 
+# ⚠️ 必须先跑 `run 0`：read_data 之后能量还没有被 tally，
+#    此时引用 $(pe) 会报
+#        ERROR: Energy was not tallied on needed timestep (src/thermo.cpp:1310)
+#    `run 0` 会算一遍受力并登记能量，之后 thermo 关键字才可读。
+#    `post no` 是为了不重排原子（默认 pre yes 会做一次排序，改变原子 id 顺序）。
+run             0 post no
+
 # 初始状态（在最小化之前立即取值）
 print           "RESULT_VARIANT variant=${VARIANT}"
 print           "RESULT_START pe0=$(pe:%.10g) press0=$(press:%.10g) vol0=$(vol:%.10g) rho0=$(density:%.10g)"
