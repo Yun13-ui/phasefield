@@ -1,0 +1,92 @@
+# min_compare.in -- 0 K 能量最小化：让势函数自己裁决初始结构几何
+#
+# 背景（A15）：
+#   v2 生成器把 O 放在 Si-Si 键的**中点**，得到 Si-O-Si = 180.00° ± 0.00°。
+#   180° 是 beta-cristobalite 的教科书理想结构（O 在键中点），
+#   但真实晶体的 Si-O-Si 是 ~147°，非晶 SiO2 也在 144~150°。
+#
+#   问题：到底哪个才是这个势函数认可的基态？
+#     · 如果 180° 能量更低 -> v2 是对的，run #10 的异常要另找原因
+#     · 如果 148° 能量更低 -> 180° 是势能面上的**鞍点**，
+#       初始结构给了一个高能亚稳态，所有下游结论都建立在这上面
+#
+#   这个问题不能靠推理回答，必须让势函数自己说。所以：
+#   同密度（2.1745）、同原子数、同晶格，只差 O 在中点还是偏离中点，
+#   各做一次共轭梯度最小化，比能量。
+#
+# 两段最小化：
+#   1. 固定盒子，只动原子   -> 纯几何弛豫，回答"这个密度下谁低"
+#   2. box/relax 允许盒子变形 -> 回答"各自的平衡体积和能量"
+#
+# 输入：sio2_<variant>.data
+# 输出：min_<variant>.data（末态结构）+ 日志里的 RESULT_* 行
+
+units           metal
+atom_style      atomic
+boundary        p p p
+
+variable        VARIANT index midpoint
+variable        PSTART  equal 0.0
+
+read_data       sio2_${VARIANT}.data
+
+pair_style      tersoff
+pair_coeff      * * Si-O.tersoff Si O
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+comm_modify     cutoff 6.0
+
+thermo_style    custom step pe ke etotal press vol lx density
+thermo          100
+thermo_modify   flush yes
+
+timestep        0.001
+
+# ---------- 阶段 1：固定盒子，原子弛豫 ----------
+min_style       cg
+min_modify      line quadratic dmax 0.1
+
+variable        e0      equal pe
+variable        p0      equal press
+variable        v0      equal vol
+
+minimize        1.0e-12 1.0e-12 20000 200000
+
+variable        e1      equal pe
+variable        p1      equal press
+# 注意：LAMMPS 的 print 只做 ${} 文本展开，不做算术 ——
+# "delta=${e1}-${e0}" 会原样打印成 "delta=-2500.0--2545.69"。
+# 所以差值和每原子能量必须先定义成 equal 变量。
+variable        de      equal e1-e0
+variable        natoms  equal atoms
+
+print           "RESULT_VARIANT variant=${VARIANT}"
+print           "RESULT_FIXED_E0 pe0=${e0}"
+print           "RESULT_FIXED_E1 pe1=${e1}"
+print           "RESULT_FIXED_DE delta=${de}"
+print           "RESULT_FIXED_P1 p1=${p1}"
+print           "RESULT_FIXED_VOL v=${v0}"
+
+write_data      min_${VARIANT}_fixed.data
+
+# ---------- 阶段 2：允许盒子变形（各向同性）----------
+# 固定盒子下 180° 结构会有很大残余压强（伸展构型想收缩），
+# 放开盒子才能看到各自的真实平衡态。
+fix             relax all box/relax iso 0.0 vmax 0.001
+minimize        1.0e-12 1.0e-12 20000 200000
+unfix           relax
+
+variable        e2      equal pe
+variable        p2      equal press
+variable        v2      equal vol
+variable        rho2    equal density
+variable        pe2     equal e2/atoms
+
+print           "RESULT_RELAX_E2 pe2=${e2}"
+print           "RESULT_RELAX_P2 p2=${p2}"
+print           "RESULT_RELAX_VOL v2=${v2}"
+print           "RESULT_RELAX_DENSITY rho2=${rho2}"
+print           "RESULT_RELAX_PE_PER_ATOM pe_per_atom=${pe2}"
+
+write_data      min_${VARIANT}_relaxed.data

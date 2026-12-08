@@ -1,0 +1,86 @@
+name: md-struct-min
+
+# 0 K 能量最小化对比：midpoint(180°) vs bent(~148.7°)
+#
+# 为什么需要这一步（A15）：
+#   生成器 v2 把 O 放在 Si-Si 键中点 -> Si-O-Si 严格 180°。
+#   180° 是 beta-cristobalite 的教科书理想结构，但真实晶体是 ~147°。
+#   在往下跑任何 MD 之前必须先回答：这个势函数认可哪个几何？
+#
+#   做法：同密度、同原子数、同晶格，只有 O 位置不同，
+#        各做一次 CG 最小化（固定盒子 + 放开盒子两段），比能量。
+#
+#   这一步很便宜（648 原子、几百步 CG），几十秒就能出结论。
+#   但它决定后面所有 MD 用哪个初始结构 —— 所以必须先做。
+
+on:
+  workflow_dispatch:
+    inputs:
+      cells:
+        description: '晶胞数（2 -> 192 原子，最小化用小的足够）'
+        default: '2'
+        required: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: md
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [midpoint, bent]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install LAMMPS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lammps
+
+      - name: Generate ${{ matrix.variant }} structure
+        run: node inputs/make_sio2.mjs ${{ inputs.cells }} ${{ matrix.variant }} > sio2_${{ matrix.variant }}.data
+
+      - name: Run 0 K minimization
+        run: |
+          lmp -in inputs/min_compare.in \
+              -var VARIANT ${{ matrix.variant }} \
+              -log min_${{ matrix.variant }}.log
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: min-${{ matrix.variant }}
+          path: |
+            md/min_${{ matrix.variant }}.log
+            md/min_${{ matrix.variant }}_fixed.data
+            md/min_${{ matrix.variant }}_relaxed.data
+          if-no-files-found: warn
+
+  verdict:
+    needs: compare
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: min-*
+          path: mins
+          merge-multiple: true
+
+      - name: Compare energies
+        run: node md/min_compare.mjs mins
