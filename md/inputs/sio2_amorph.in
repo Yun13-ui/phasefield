@@ -43,10 +43,12 @@ unfix           quench
 reset_timestep  0
 fix             prod all nvt temp 300.0 300.0 0.1
 
-compute         rdf all rdf 300 1.0 8.0
+# 四对：Si-Si, Si-O, O-Si, O-O（LAMMPS 语法是类型对，不是距离范围）
+compute         rdf all rdf 300 1 1 1 2 2 1 2 2 cutoff 8.0
 fix             rdfx all ave/time 100 1 100 c_rdf[*] file rdf.dat mode vector
 
-compute         cn  all coord/atom cutoff 2.0
+# Si 周围 O 的配位数（只看 1-2 对）
+compute         cn  all coord/atom cutoff 2.0 2
 fix             cnx all ave/time 200 1 200 c_cn file cn.dat
 
 run             5000
