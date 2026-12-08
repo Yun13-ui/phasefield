@@ -54,17 +54,20 @@ variable        PDAMP       index 0.5
 # 阶梯升温：从 300 K 起，每 RAMP_PS 升一段，每段先恒温再继续。
 # 2 ps 一段 = 4 个 Pdamp（0.5 ps），盒子有时间跟上每一段的体积变化。
 variable        RAMP_PS     index 2.0
+# 阶梯数由调用方传入（workflow 里用 node 算 ceil((TEMP-300)/500)，至少 1）。
+# ⚠️ 为什么不在 in 文件里算：
+#    LAMMPS 的 equal 公式既**没有 max()/min()**，也**没有 if()**：
+#      max(1,x) -> ERROR: Invalid special function max() in variable formula
+#      if(c,a,b) -> ERROR: Invalid math/group/special/feature function 'if()'
+#    （src/variable.cpp:4587 / :2407，LAMMPS 10 Dec 2025 实测）
+#    equal 公式只支持 + - * / ^ 与 ceil/floor/round/sqrt 等数学函数，
+#    没有分支。所以段数必须从外面传，in 文件里只保留纯算术。
+variable        NRAMP       index 6
 
 variable        holdSteps   equal round(${HOLD_PS}*1000)
 variable        measSteps   equal round(${MEAS_PS}*1000)
 variable        rampSteps   equal round(${RAMP_PS}*1000)
-# 阶梯数：按 500 K 一段切，至少 1 段。
-# ⚠️ LAMMPS 的 equal 公式**没有 max()/min()**（有 if()）：
-#    写 max(1,x) 会报
-#      ERROR: Variable nRamp: Invalid special function max() in variable formula
-#    (src/variable.cpp:4587)。必须写成 if(cond,a,b) 形式。
-variable        nRamp       equal if((${TEMP}-300.0)/500.0<1,1,ceil((${TEMP}-300.0)/500.0))
-variable        dT          equal (${TEMP}-300.0)/${nRamp}
+variable        dT          equal (${TEMP}-300.0)/${NRAMP}
 
 read_data       sio2.data
 
@@ -102,11 +105,11 @@ print           "RESULT_PERTURB 0.3 A random displacement applied"
 #
 # loop 里的 T0 是变量（equal 变量每次引用重新求值），
 # 所以 `variable T0 equal 300.0+${i}*${dT}` 在每轮循环里给出不同的值。
-variable        i loop ${nRamp}
+variable        i loop ${NRAMP}
 label           ramp_loop
 variable        T0 equal 300.0+(${i}-1)*${dT}
 variable        T1 equal 300.0+${i}*${dT}
-print           "RESULT_RAMP seg=${i}/${nRamp} T=${T0}->${T1}"
+print           "RESULT_RAMP seg=${i}/${NRAMP} T=${T0}->${T1}"
 fix             heat all npt temp ${T0} ${T1} ${TDAMP} iso 0.0 0.0 ${PDAMP}
 run             ${rampSteps}
 unfix           heat

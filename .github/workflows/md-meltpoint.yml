@@ -84,10 +84,15 @@ jobs:
 
       - name: Run melt scan at ${{ matrix.temp }} K
         run: |
+          # 阶梯段数在 shell 里算 —— LAMMPS 的 equal 公式没有 max() 也没有 if()，
+          # 分支逻辑不能放进 in 文件（见 melt_scan.in 顶部说明）。
+          NRAMP=$(node -e "console.log(Math.max(1,Math.ceil((${{ matrix.temp }}-300)/500)))")
+          echo "ramp segments = $NRAMP"
           lmp -in inputs/melt_scan.in \
               -var TEMP ${{ matrix.temp }} \
               -var HOLD_PS ${{ inputs.hold_ps }} \
               -var MEAS_PS ${{ inputs.meas_ps }} \
+              -var NRAMP $NRAMP \
               -var SEED ${{ github.run_number }} \
               -log md.log
 
