@@ -75,6 +75,7 @@ function analyzeRDF(path, nBinsExpected = 300) {
 
   // 逐 bin 时间平均 + 标准差
   const r = [], mean = [], sd = [];
+  const siSi = [];                            // x[2] = c_rdf[1] = g(Si-Si)，实测确认
   for (let b = 0; b < nBins; b++) {
     const vals = windows.map(w => w[b][4]);   // x[4] = c_rdf[2] = g(Si-O)，实测确认
     const m = vals.reduce((s, v) => s + v, 0) / nWin;
@@ -82,6 +83,7 @@ function analyzeRDF(path, nBinsExpected = 300) {
     r.push(windows[0][b][1]);
     mean.push(m);
     sd.push(Math.sqrt(varr));
+    siSi.push(windows.reduce((s, w) => s + w[b][2], 0) / nWin);
   }
 
   // 在平均曲线上找 Si-O 第一峰（r < 3.0）
@@ -93,6 +95,32 @@ function analyzeRDF(path, nBinsExpected = 300) {
   }
   if (peak < 0) return null;
 
+  // ---- Si-Si 壳层间隙：第一峰之后的极小值（判晶体 vs 玻璃）----
+  // 晶体壳层之间 g(r) 严格回落到 0；玻璃里壳层之间始终有原子。
+  let siPeak = -1, siPeakG = -1;
+  for (let i = 1; i < siSi.length - 1; i++) {
+    if (r[i] > 2.0 && r[i] < 4.0 && siSi[i] > siSi[i - 1] && siSi[i] > siSi[i + 1] && siSi[i] > siPeakG) {
+      siPeakG = siSi[i]; siPeak = i;
+    }
+  }
+  let siSiShellGap = null;
+  if (siPeak > 0) {
+    // 峰后到 r=4.0 之间找最小
+    let vi = -1, vv = Infinity;
+    for (let i = siPeak + 1; i < siSi.length && r[i] <= 4.0; i++) {
+      if (siSi[i] < vv) { vv = siSi[i]; vi = i; }
+    }
+    if (vi > 0) {
+      siSiShellGap = {
+        peakR: +r[siPeak].toFixed(2),
+        peakG: +siPeakG.toFixed(2),
+        minR: +r[vi].toFixed(2),
+        gMin: +vv.toFixed(3),
+        ratio: vv > 1e-9 ? +(siPeakG / vv).toFixed(1) : null,
+      };
+    }
+  }
+
   return {
     nWindows: nWin,
     nBins,
@@ -101,6 +129,7 @@ function analyzeRDF(path, nBinsExpected = 300) {
     peakGStd: +sd[peak].toFixed(3),          // 块间涨落 = 统计不确定度
     relUncertainty: +(sd[peak] / peakG * 100).toFixed(1),  // %
     literature: 1.62,
+    siSiShellGap,
     _curve: { r, mean, sd },
   };
 }
@@ -349,6 +378,36 @@ if (!data) {
       oSiOmean: st.angleMean, oSiOstd: st.angleSd, literature: st.angleLit,
       count: st.nAngles,
     };
+
+    // ---- 壳层间隙 g_min：区分晶体与玻璃（网络层面，不是局部配位层面）----
+    //
+    // 为什么用这个而不是 Steinhardt q4：
+    //   实测 q4 对 SiO2 没有区分力 —— 晶体 0.5091±0.0018，非晶 0.5106±0.0624，
+    //   均值几乎一样。原因是 SiO4 四面体在晶体和玻璃里局部都是近完美四面体，
+    //   差别在**网络连通性**（环分布、中程有序），不在局域键方向。
+    //   （q4 实现本身是对的：晶体 0.5091 与金刚石理论值 0.509 精确吻合。）
+    //
+    // 正确判据：Si-Si 偏 RDF 在**第一壳层与第二壳层之间**的极小值。
+    //   晶体：壳层之间 g(r) 严格回落到 0.00
+    //   非晶：壳层之间始终有原子，g(r) 从不低于 0.3
+    // 实测（本数据）：
+    //   run #10 完美晶体：峰 r=3.15 g=13.07，谷 g=0.00（区间 3.35~3.99 全 0）
+    //   run #9  真实非晶：峰 r=3.18 g=6.11，谷 g=0.30 @ r=3.53
+    const shell = rdf && rdf.siSiShellGap;
+    if (shell) {
+      out.shellGap = shell;
+      if (shell.gMin < 0.10) {
+        fail(`壳层间隙 g_min = ${shell.gMin}（@ r=${shell.minR} Å）—— Si-Si 壳层之间严格回落到 0，` +
+             `这是**晶体**特征。玻璃里壳层之间始终有原子（g_min > 0.2）。`);
+      } else if (shell.gMin < 0.20) {
+        out.verdict.push(`⚠️ 壳层间隙 g_min = ${shell.gMin} @ r=${shell.minR} Å，介于晶体(0)与玻璃(~0.3)之间`);
+      } else {
+        out.verdict.push(`✅ 壳层间隙 g_min = ${shell.gMin} @ r=${shell.minR} Å —— ` +
+                         `壳层之间未回零，中程有序被破坏，是非晶态`);
+      }
+    } else {
+      fail('算不出 Si-Si 壳层间隙（RDF 缺 Si-Si 列或区间内没有峰）');
+    }
 
     // 键长判据
     const bdev = Math.abs(st.bondLenMean - 1.62) / 1.62;

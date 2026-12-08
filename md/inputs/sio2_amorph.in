@@ -19,11 +19,12 @@
 # ============================================================
 # 阶段设计
 # ============================================================
-#   0. NVT 熔化 TEMP K  MELT_PS ps   固定体积，防高温 NPT 把体系推成气态
-#   1. NVT 熔体 MSD    10 ps         证明是液体（D > 0）
-#   2. NPT 淬火 TEMP -> 300 K  QUENCH_PS ps
-#   3. NPT 退火 300 K  ANNEAL_PS ps  释放残余应力，盒子收敛到零压
-#   4. NVT 生产 300 K  PROD_PS ps    收集 RDF / 结构统计
+#   0a. 打乱晶格        0.25 Å 随机位移   提供熔化成核点（见 A12）
+#   0b. NPT 熔化        TEMP K  MELT_PS ps
+#   1.  NVT 熔体 MSD    10 ps            证明是液体（D > 0）
+#   2.  NPT 淬火        TEMP -> 300 K  QUENCH_PS ps
+#   3.  NPT 退火        300 K  ANNEAL_PS ps
+#   4.  NVT 生产        300 K  PROD_PS ps
 #
 # 单位：metal（Å, fs, eV, bar, K, g/cm3）
 # 注意：metal 单位下 Press 是 **bar**，1 GPa = 10000 bar
@@ -32,7 +33,7 @@ units           metal
 atom_style      atomic
 boundary        p p p
 
-variable        TEMP        index 3500
+variable        TEMP        index 3000
 variable        MELT_PS     index 30
 variable        QUENCH_PS   index 100
 variable        ANNEAL_PS   index 50
@@ -40,6 +41,12 @@ variable        PROD_PS     index 50
 variable        SEED        index 12345
 variable        TDAMP       index 0.1
 variable        PDAMP       index 1.0
+# PMELT 是熔化段的压强弛豫时间。注意 Pdamp 的单位是**时间（ps）**，
+# LAMMPS 默认 = 1000*timestep = 1.0 ps（timestep=0.001 ps）。
+# 取 10.0 ps 是"比默认慢 10 倍但仍在 20~30 ps 内能跟上"，
+# 用来吸收固→液体积突变带来的震荡；**不能**取几千 ps，
+# 那等于把体积冻住，跟 NVT 没区别（这正是不该犯的错）。
+variable        PMELT       index 10.0
 
 # 把 ps 换算成步数（dt = 0.001 ps = 1 fs）
 variable        meltSteps   equal round(${MELT_PS}*1000)
@@ -68,10 +75,48 @@ thermo_modify   flush yes
 timestep        0.001
 
 # ============================================================
-# 阶段 0：熔化平衡（NVT，${TEMP} K，${MELT_PS} ps）
+# 阶段 0a：打乱晶格 —— 给熔化提供成核点（A12）
+#
+# 为什么必须有这一步：
+#   run #10 的 MSD 饱和在 1.162 Å²（√MSD = 1.08 Å，是 Si-O 键长的 67%，
+#   远超 Lindemann 判据的 15~20%），但末态结构仍是 100% 四配位、
+#   109.41°、g_min = 0.000 的完美晶体。
+#   "原子振幅已超过熔化判据却仍是晶体" = 典型的**过热**（superheating）：
+#   完美晶体在周期性边界下既无自由表面也无缺陷，熔化无处成核，
+#   于是它被一直加热到远高于真实熔点的温度还保持固态。
+#   Lindemann 判据本身没错，错的是"用完美晶体去测熔点"。
+#
+#   解法：给每个原子加 0.25 Å 随机位移。0.25 Å 远小于键长 1.55 Å
+#   （16%），不会破坏短程结构，但足以在晶格中造出局部失配，
+#   成为熔化的成核中心。这是 MD 测熔点/制备玻璃的标准做法。
+#
+#   注意：这里**不能**用 velocity create 的随机初速度代替 —— 那是动能，
+#   完美晶体会把它平均掉；必须扰动**位置**。
 # ============================================================
-velocity        all create ${TEMP} ${SEED} dist gaussian mom yes rot yes
-fix             melt all nvt temp ${TEMP} ${TEMP} ${TDAMP}
+velocity        all create 300.0 ${SEED} dist gaussian mom yes rot yes
+
+# displace_atoms random：每个原子在 [-d, +d] 内均匀随机位移（LAMMPS 文档化的写法，
+# 比用 atom-style 变量喂 move 可靠 —— 后者 ${} 展开只会取第 1 个原子的值）
+displace_atoms  all random 0.25 0.25 0.25 ${SEED} units box
+
+print           "RESULT_PERTURB lattice perturbed by +-0.25 A to seed melting"
+
+# ============================================================
+# 阶段 0b：熔化平衡（NPT，${TEMP} K，${MELT_PS} ps）
+#
+# 为什么用 NPT 而不是 NVT（这是 run #10 失败的第二个原因）：
+#   旧版用 NVT 把盒子冻在 beta-cristobalite 的体积（21.48 Å，2.175 g/cm3）。
+#   加热到 3500 K 时体系想膨胀却被固定 -> 实测压应力 +4.76 GPa。
+#   SiO2 的 dT_m/dP > 0，这个压力反过来把熔点推得更高，
+#   于是"加温"和"加压"互相抵消，越加热越熔不了。
+#   NPT 到 ~1 bar 才是物理上正确的"常压加热到熔点以上"。
+#   （旧版注释说"NVT 防高温 NPT 推成气态"—— 防气化应靠控压，不是冻体积。）
+#
+#   用 PMELT=10.0 ps（比默认 1.0 ps 慢 10 倍）让盒子缓慢跟随固→液的
+#   体积突变，避免剧烈震荡；但仍能在 30 ps 内跟到位。
+#   注意不要把 Pdamp 设成几千 ps —— 那等于冻住体积，跟 NVT 没区别。
+# ============================================================
+fix             melt all npt temp ${TEMP} ${TEMP} ${TDAMP} iso 0.0 0.0 ${PMELT}
 run             ${meltSteps}
 
 # ============================================================

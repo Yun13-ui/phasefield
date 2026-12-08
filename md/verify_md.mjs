@@ -273,6 +273,85 @@ if (!existsSync(P('msd.dat'))) {
 }
 
 // ============================================================
+// 3b. 晶体 vs 玻璃：Si-Si 壳层间隙 g_min（独立复算，不抄 analysis.json）
+//
+// 为什么必须有这一条：
+//   配位数、键长、键角这三条**区分不了完美晶体和完美玻璃**。
+//   run #10 就是活证据：结构 100% 四配位、1.640 Å、109.41°，
+//   三条全绿，但实际上体系一步都没熔化（MSD 饱和在 1.16 Å²）。
+//   只看这三条会把一块晶体判成合格玻璃。
+//
+//   实测数据（本仓库两轮 run）：
+//     完美晶体：Si-Si 峰 r=3.15 g=13.07，壳层间隙 g_min = 0.000 @ r=3.38
+//     真实非晶：Si-Si 峰 r=3.18 g=6.11， 壳层间隙 g_min = 0.301 @ r=3.53
+//   晶体壳层之间严格回落到 0（周期结构在壳层间没有原子）；
+//   玻璃壳层之间始终有原子（中程有序被破坏）。
+//
+//   注意：Steinhardt q4 在这里没有区分力，已实测排除
+//   （晶体 0.5091±0.0018 vs 非晶 0.5106±0.0624，均值一样）。
+// ============================================================
+if (!existsSync(P('rdf.dat'))) {
+  fails.push('没有 rdf.dat —— 无法判断是晶体还是玻璃');
+} else {
+  const rl = readFileSync(P('rdf.dat'), 'utf8').split('\n');
+  const raw = [];
+  for (const l of rl) {
+    if (/^\s*#/.test(l)) continue;
+    const p = l.trim().split(/\s+/);
+    if (p.length < 10) continue;
+    const n = p.map(Number);
+    if (n.some(x => !Number.isFinite(x))) continue;
+    raw.push(n);
+  }
+  const NB = 300;
+  const nWin = Math.floor(raw.length / NB);
+  if (nWin < 2) {
+    fails.push(`rdf.dat 只有 ${raw.length} 行，切不出 ${NB} bin 的时间窗`);
+  } else {
+    // 逐 bin 时间平均 x[2] = g(Si-Si)（实测确认列语义）
+    const r = [], g = [];
+    for (let b = 0; b < NB; b++) {
+      let s = 0;
+      for (let w = 0; w < nWin; w++) s += raw[w * NB + b][2];
+      r.push(raw[b][1]);
+      g.push(s / nWin);
+    }
+    // 第一峰（2.0 < r < 4.0）
+    let pi = -1, pg = -1;
+    for (let i = 1; i < NB - 1; i++) {
+      if (r[i] > 2.0 && r[i] < 4.0 && g[i] > g[i - 1] && g[i] > g[i + 1] && g[i] > pg) {
+        pg = g[i]; pi = i;
+      }
+    }
+    if (pi < 0) {
+      fails.push('Si-Si RDF 在 2.0~4.0 Å 内找不到第一峰');
+    } else {
+      let vi = -1, vg = Infinity;
+      for (let i = pi + 1; i < NB && r[i] <= 4.0; i++) {
+        if (g[i] < vg) { vg = g[i]; vi = i; }
+      }
+      info.siSiPeakR = +r[pi].toFixed(2);
+      info.siSiPeakG = +pg.toFixed(2);
+      info.siSiGapG = +vg.toFixed(3);
+      info.siSiGapR = vi > 0 ? +r[vi].toFixed(2) : null;
+      if (vi < 0) {
+        fails.push('找不到 Si-Si 壳层间隙');
+      } else if (vg < 0.10) {
+        fails.push(
+          `Si-Si 壳层间隙 g_min = ${vg.toFixed(3)} @ r=${r[vi].toFixed(2)} Å ` +
+          `—— 壳层之间严格回落到 0，这是**晶体**特征，不是玻璃。` +
+          `（配位数/键长/键角都会判绿，只有这一条能抓到。）`
+        );
+      } else if (vg < 0.20) {
+        warns.push(`Si-Si 壳层间隙 g_min = ${vg.toFixed(3)}，介于晶体(0)与玻璃(~0.3)之间，可能部分晶化`);
+      } else {
+        console.log(`   ✅ 非晶判据: Si-Si 壳层间隙 g_min = ${vg.toFixed(3)} @ r=${r[vi].toFixed(2)} Å（峰 g=${pg.toFixed(2)}），中程有序已破坏`);
+      }
+    }
+  }
+}
+
+// ============================================================
 // 4. 汇总
 // ============================================================
 console.log('');

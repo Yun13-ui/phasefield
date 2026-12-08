@@ -1,0 +1,90 @@
+# melt_scan.in -- 单温度点熔化测试：这个势的熔点到底在哪
+#
+# 为什么需要它（A13）：
+#   run #10 在 3500 K 用 NVT 加热 30 ps，体系一步都没熔化
+#   （MSD 饱和在 1.16 Å²，末态 g_min=0.000 的完美晶体）。
+#   我当时的解释是"温度不够"，但那是猜的 ——
+#   Munetoh 2007 Tersoff 势的 SiO2 熔点**没有任何文献给出数值**，
+#   NIST 页面只确认它用"rapid quenching of melted SiO2"制备过玻璃。
+#
+#   猜温度是不行的：温度低了熔不了，温度高了体系气化或势函数失效。
+#   正确做法是先把这个势的熔点量出来，再决定生产用什么温度。
+#
+# 方法（等温加热 + 成核种子，扫温度）：
+#   完美晶体在周期性边界下没有自由表面也没有缺陷，熔化无法成核，
+#   会一直"过热"到远高于真实熔点的温度（run #10 就是这个状态）。
+#   所以先用 displace_atoms random 打乱晶格提供成核点，
+#   再在 NPT 下等温加热，用 MSD 判是否变成液体。
+#
+#   这一步得到的是"熔化温度的上界附近"（仍有残余过热），
+#   不是严格熔点。严格熔点要用固液共存法（two-phase）。
+#   但对本项目的用途（制备玻璃需要"确定熔透"的温度）已经够用，
+#   而且它是**实测值**，不是从文献借来的假设。
+#
+# 输入：sio2.data（make_sio2.mjs 生成）
+# 输出：msd.dat（判液体）+ md.log + final.data
+
+units           metal
+atom_style      atomic
+boundary        p p p
+
+variable        TEMP        index 3000
+variable        HOLD_PS     index 20
+variable        MEAS_PS     index 10
+variable        SEED        index 12345
+variable        TDAMP       index 0.1
+# Pdamp 单位是时间（ps）。默认 1000*timestep = 1.0 ps。
+# 取 10.0 ps 让盒子能跟上固→液的体积变化，又不至于震荡。
+# （不要取几千 ps —— 那等于冻住体积，跟 NVT 一样，会重犯 run #10 的错。）
+variable        PDAMP       index 10.0
+
+variable        holdSteps   equal round(${HOLD_PS}*1000)
+variable        measSteps   equal round(${MEAS_PS}*1000)
+
+read_data       sio2.data
+
+pair_style      tersoff
+pair_coeff      * * Si-O.tersoff Si O
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+comm_modify     cutoff 6.0
+
+thermo_style    custom step temp pe ke etotal press vol density atoms
+thermo          500
+thermo_modify   flush yes
+
+timestep        0.001
+
+# ---------- 成核种子 ----------
+# 0.3 Å 随机位移 = 键长 1.55 Å 的 19%，不破坏短程结构但足以造出局部失配。
+# 只扰动位置，不扰动速度 —— 随机初速度会被完美晶体平均掉，造不出成核点。
+velocity        all create 300.0 ${SEED} dist gaussian mom yes rot yes
+displace_atoms  all random 0.3 0.3 0.3 ${SEED} units box
+print           "RESULT_PERTURB 0.3 A random displacement applied"
+
+# ---------- 等温加热（NPT，常压）----------
+# 用 NPT 而不是 NVT：NVT 冻住体积会在升温时产生巨大压应力，
+# 而 SiO2 的 dT_m/dP > 0，压应力反过来把熔点推得更高（run #10 的坑）。
+fix             heat all npt temp ${TEMP} ${TEMP} ${TDAMP} iso 0.0 0.0 ${PDAMP}
+run             ${holdSteps}
+
+# ---------- 测扩散 ----------
+reset_timestep  0
+compute         msd all msd com yes
+fix             msdf all ave/time 100 1 100 c_msd[4] file msd.dat
+run             ${measSteps}
+
+write_data      final.data
+
+# ---------- 汇总 ----------
+variable        rho     equal density
+variable        pnow    equal press
+variable        volnow  equal vol
+variable        pef     equal pe/atoms
+
+print           "RESULT_TEMP target=${TEMP}"
+print           "RESULT_DENSITY rho=${rho}"
+print           "RESULT_PRESSURE p=${pnow}"
+print           "RESULT_VOLUME vol=${volnow}"
+print           "RESULT_ENERGY pe_per_atom=${pef}"

@@ -1,0 +1,140 @@
+name: md-meltpoint
+
+# 测量 Munetoh 2007 Tersoff 势的 SiO2 熔点
+#
+# 为什么要单独跑这一件事（A13）：
+#   run #10 在 3500 K 加热 30 ps 后体系一步都没熔化。我当时说"温度不够"，
+#   但那是猜的：这个势的 SiO2 熔点**没有文献给数值**（NIST 页面只确认
+#   Munetoh 用它做过 rapid quenching，没给熔点）。
+#   而整条下游（淬火制玻璃 → 结构判据 → 后续所有测量）都依赖"确实熔透了"。
+#   猜温度 = 地基不稳。所以先把这个数测出来。
+#
+# 方法：温度矩阵并行，每个点独立跑 melt_scan.in（打乱晶格提供成核点 +
+#       NPT 常压加热 + MSD 测扩散），然后汇总 D(T) 找熔化温度。
+#
+# 注意：这给的是**有残余过热的熔化温度上界**，不是严格熔点。
+#       严格熔点要固液共存法。但对"制备玻璃需要确定熔透的温度"够用，
+#       而且它是实测值。
+
+on:
+  workflow_dispatch:
+    inputs:
+      cells:
+        description: '晶胞数（3 -> 648 原子，扫描用小的省时间）'
+        default: '3'
+        required: true
+      temps:
+        description: '温度列表，逗号分隔 (K)'
+        default: '2000,2500,3000,3500,4000,4500'
+        required: true
+      hold_ps:
+        description: '每个温度的加热平衡时长 (ps)'
+        default: '20'
+        required: true
+      meas_ps:
+        description: 'MSD 测量时长 (ps)'
+        default: '10'
+        required: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        run: |
+          # 把逗号列表转成 JSON 数组，喂给下面的 matrix
+          T="${{ inputs.temps }}"
+          JSON=$(node -e "
+            const t = process.argv[1].split(',').map(s=>s.trim()).filter(Boolean);
+            console.log(JSON.stringify(t));
+          " "$T")
+          echo "matrix={\"temp\":$JSON}" >> $GITHUB_OUTPUT
+          echo "温度点: $JSON"
+
+  scan:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: md
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install LAMMPS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lammps
+
+      - name: Generate SiO2 structure
+        run: node inputs/make_sio2.mjs ${{ inputs.cells }} > sio2.data
+
+      - name: Verify initial crystal
+        run: node inputs/check_crystal.mjs sio2.data
+
+      - name: Run melt scan at ${{ matrix.temp }} K
+        run: |
+          lmp -in inputs/melt_scan.in \
+              -var TEMP ${{ matrix.temp }} \
+              -var HOLD_PS ${{ inputs.hold_ps }} \
+              -var MEAS_PS ${{ inputs.meas_ps }} \
+              -var SEED ${{ github.run_number }} \
+              -log md.log
+
+      - name: Analyze this temperature point
+        run: node meltpoint_point.mjs ${{ matrix.temp }}
+
+      - name: Upload point result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meltpoint-${{ matrix.temp }}K
+          path: |
+            md/point-${{ matrix.temp }}.json
+            md/msd.dat
+            md/md.log
+          if-no-files-found: warn
+
+  summarize:
+    needs: scan
+    # if: always() 的理由：
+    #   matrix 里某个温度点可能因为基础设施问题失败（缺 msd.dat 等）。
+    #   不加 always() 的话 summarize 会被整体跳过，其他已经算出来的点也白跑了。
+    #   加上之后，summarize 会显式报告"哪几个温度点缺失"，
+    #   而不是静默地什么也不给。
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Download all point results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: meltpoint-*
+          path: points
+          merge-multiple: true
+
+      - name: Summarize melting curve
+        run: node md/meltpoint_summary.mjs points
+
+      - name: Upload melting curve
+        uses: actions/upload-artifact@v4
+        with:
+          name: meltpoint-curve
+          path: |
+            points/melting-curve.json
+            points/melting-curve.txt
