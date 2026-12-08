@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "note": "role: constant=物理常数 / knob=我选的旋钮 / derived=由公式算。每个 derived 必须写 applicable_when，否则不给出可引用判定。",
+  "layers": {
+    "S0": {
+      "grid": {
+        "N":     { "value": 128, "units": "cells", "role": "knob" },
+        "dx_nm": { "value": null,  "units": "nm", "role": "unpinned",
+                   "note": "从没钉过。null = 结论不可换算成物理尺寸" }
+      },
+      "time": { "dt": { "value": 0.05, "units": "time-units", "role": "knob" } },
+      "boundary": {
+        "chemo": { "value": 1, "role": "knob",
+                   "note": "0=Dirichlet 浴(legacy) 1=chemostat 体源(3D 验证用)" }
+      },
+      "physics": {
+        "kappa": { "value": 2.0,  "units": "cells^2",       "role": "knob" },
+        "lam":   { "value": 16,   "units": "1/time-units",  "role": "knob" },
+        "cth":   { "value": 0.45, "units": "dimensionless", "role": "knob" },
+        "c0":    { "value": 0.52, "units": "dimensionless", "role": "knob" },
+        "D":     { "value": 500,  "units": "cells^2/time-units", "role": "knob" },
+        "gamma": { "value": 4,    "units": "1/cells",       "role": "knob" },
+        "ksrc":  { "value": 1.25, "units": "1/time-units",  "role": "knob" }
+      },
+      "derived": {
+        "w":        { "formula": "sqrt(2*kappa)", "units": "cells" },
+        "lambda_s": { "formula": "sqrt(D/ksrc)",  "units": "cells" },
+        "a":        { "formula": "gamma*w/D",     "units": "1/cells" },
+        "lam_over_ak": { "formula": "lam/(a*kappa)", "units": "dimensionless",
+                         "note": "实测 500" },
+        "threshold_bath": {
+          "formula": "2/(cth*(sqrt(c0/cth)-1)**2)",
+          "units": "dimensionless",
+          "applicable_when": "chemo == 0",
+          "note": "c0=1.0 时给 18.46；c0=0.52 时给 790.8。只对 Dirichlet 浴成立"
+        },
+        "c_if_floor": {
+          "formula": "c0/(1+a*lambda_s)",
+          "units": "dimensionless",
+          "note": "chemostat 下 c_if 的 R->oo 下界；这比 cth 小才可能有稳定尺寸"
+        },
+        "stable_exists": {
+          "formula": "c_if_floor < cth ? 1 : 0",
+          "units": "0/1",
+          "applicable_when": "chemo == 1"
+        }
+      },
+      "verdict": {
+        "citable":     ["threshold_bath (chemo=0 only)", "c_if_floor", "lam_over_ak"],
+        "not_citable": ["Rstar_in_nm (dx_nm is null)"],
+        "warnings":    ["threshold_bath 不能用于 chemo=1"]
+      }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+# sio2_amorph.in -- SiO2 熔融-淬火，得到非晶，统计结构
+#
+# 输入：sio2.data（由 make_sio2.mjs 生成的 beta-cristobalite）
+# 判据（文献）：
+#   Si-O 第一近邻 RDF 峰 ≈ 1.62 Å
+#   Si 配位数 ≈ 4
+#   密度 ≈ 2.2 g/cm3
+
+units           metal
+atom_style      atomic
+boundary        p p p
+
+variable        TEMP     index 3000
+variable        NSTEPS   index 20000
+variable        SEED     index 12345
+
+read_data       sio2.data
+
+# ---------- 势函数 ----------
+pair_style      tersoff
+pair_coeff      * * Si-O.tersoff Si O
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+
+thermo_style    custom step temp pe ke etotal press density atoms
+thermo          500
+thermo_modify   flush yes
+
+# ---------- 阶段 1：熔化（3000 K, 10 ps）----------
+velocity        all create ${TEMP} ${SEED} dist gaussian mom yes rot yes
+fix             melt all nvt temp ${TEMP} ${TEMP} 0.1
+timestep        0.001
+run             10000
+
+# ---------- 阶段 2：淬火到 300 K ----------
+unfix           melt
+fix             quench all nvt temp 300.0 300.0 0.1
+run             ${NSTEPS}
+
+# ---------- 阶段 3：生产段，收集统计 ----------
+unfix           quench
+reset_timestep  0
+fix             prod all nvt temp 300.0 300.0 0.1
+
+compute         rdf all rdf 300 1.0 8.0
+fix             rdfx all ave/time 100 1 100 c_rdf[*] file rdf.dat mode vector
+
+compute         cn  all coord/atom cutoff 2.0
+fix             cnx all ave/time 200 1 200 c_cn file cn.dat
+
+run             5000
+
+write_data      final.data
+
+# ---------- 最终结构统计 ----------
+variable        nSi equal count(type,1)
+variable        nO  equal count(type,2)
+print           "ATOMS: Si=${nSi} O=${nO}"
+variable        rho equal density
+print           "DENSITY: ${rho}"

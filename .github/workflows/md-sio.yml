@@ -1,0 +1,156 @@
+name: md-sio
+
+# 真实 Si-O 体系的分子动力学（LAMMPS + Munetoh 2007 Tersoff 势）
+#
+# 为什么在 CI 跑（不装在手机容器）：
+#   1. 手机容器装 LAMMPS 需要升级 libc6，会让 DSH 起不来
+#   2. 用户纪律：计算一律上服务器
+#
+# 产出：RDF、配位数、密度的数值结果作为 artifact 传回
+
+on:
+  workflow_dispatch:
+    inputs:
+      cells:
+        description: '晶胞数（2 -> 192 原子, 3 -> 648 原子, 4 -> 1536 原子）'
+        default: '3'
+        required: true
+      temperature:
+        description: '熔化温度 (K)'
+        default: '3000'
+        required: true
+      quench_steps:
+        description: '淬火步数（每步 1 fs）'
+        default: '20000'
+        required: true
+
+jobs:
+  md:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: md
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install LAMMPS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lammps
+          echo "--- 版本 ---"
+          lmp -h 2>&1 | head -3
+
+      - name: Verify tersoff support
+        run: |
+          if lmp -h 2>&1 | grep -qi tersoff; then
+            echo "✅ tersoff 可用"
+          else
+            echo "❌ 没有 tersoff，Si-O 势用不了"
+            lmp -h 2>&1 | grep -i pair | head -20
+            exit 1
+          fi
+
+      - name: Generate SiO2 structure
+        run: |
+          node inputs/make_sio2.mjs ${{ inputs.cells }} > sio2.data
+          head -12 sio2.data
+          echo "--- 原子数 ---"
+          grep -E '^[0-9]+ atoms' sio2.data
+
+      - name: Verify structure before running
+        run: |
+          # 最小间距必须 > 1.2 Å，否则 Tersoff 会在第一步爆炸
+          node -e '
+            const fs=require("fs");
+            const t=fs.readFileSync("sio2.data","utf8").split("\n");
+            let i=t.findIndex(l=>/Atoms/i.test(l));
+            const atoms=[];
+            for(let k=i+1;k<t.length;k++){
+              const p=t[k].trim().split(/\s+/);
+              if(p.length<5) continue;
+              atoms.push({t:+p[1],x:+p[2],y:+p[3],z:+p[4]});
+            }
+            const box=t.find(l=>/xlo xhi/.test(l)).trim().split(/\s+/);
+            const L=+box[1];
+            let rmin=1e9;
+            for(let a=0;a<atoms.length;a++)
+              for(let b=a+1;b<atoms.length;b++){
+                let dx=Math.abs(atoms[b].x-atoms[a].x),dy=Math.abs(atoms[b].y-atoms[a].y),dz=Math.abs(atoms[b].z-atoms[a].z);
+                if(dx>L/2)dx=L-dx; if(dy>L/2)dy=L-dy; if(dz>L/2)dz=L-dz;
+                const r=Math.hypot(dx,dy,dz);
+                if(r<rmin)rmin=r;
+              }
+            const nSi=atoms.filter(a=>a.t===1).length;
+            const nO=atoms.filter(a=>a.t===2).length;
+            console.log(`原子 ${atoms.length} (${nSi} Si + ${nO} O), 盒子 ${L} Å`);
+            console.log(`最小间距 ${rmin.toFixed(3)} Å`);
+            if(rmin<1.2){console.log("❌ 间距太小");process.exit(1);}
+            if(Math.abs(nO/nSi-2)>0.01){console.log("❌ 化学计量错");process.exit(1);}
+            console.log("✅ 结构检查通过");
+          '
+
+      - name: Run MD
+        run: |
+          lmp -in inputs/sio2_amorph.in \
+              -var TEMP ${{ inputs.temperature }} \
+              -var NSTEPS ${{ inputs.quench_steps }} \
+              -var SEED ${{ github.run_number }} \
+              -log md.log
+
+      - name: Verify results are physical
+        run: |
+          node -e '
+            const fs=require("fs");
+            const log=fs.readFileSync("md.log","utf8");
+            // 抽最后一段 thermo
+            const lines=log.split("\n").filter(l=>/^\s+\d+\s+[\d.eE+-]+\s+[\d.eE+-]+/.test(l));
+            if(!lines.length){console.log("❌ 没有 thermo 输出");process.exit(1);}
+            const last=lines[lines.length-1].trim().split(/\s+/).map(Number);
+            const [step,temp,pe,ke,etot,press,density,atoms]=last;
+            console.log(`末态: T=${temp} K, E=${etot} eV, 密度=${density} g/cm3, 原子=${atoms}`);
+            let bad=false;
+            if(!isFinite(etot)){console.log("❌ 能量不是有限值（爆炸）");bad=true;}
+            if(temp>5000){console.log("❌ 温度失控");bad=true;}
+            if(density<1||density>4){console.log(`❌ 密度 ${density} 不合理（SiO2 应 ≈2.2）`);bad=true;}
+            if(atoms<100){console.log("❌ 原子数异常");bad=true;}
+            if(bad)process.exit(1);
+            console.log("✅ 物理检查通过");
+          '
+          echo "--- RDF 前几行 ---"
+          head -5 rdf.dat || true
+          echo "--- 配位数统计 ---"
+          tail -3 cn.dat || true
+
+      - name: Analyze Si-O coordination
+        run: |
+          node -e '
+            const fs=require("fs");
+            if(!fs.existsSync("cn.dat")){console.log("无 cn.dat");process.exit(0);}
+            const rows=fs.readFileSync("cn.dat","utf8").split("\n")
+              .filter(l=>/^\s*\d+/.test(l)&&l.split(/\s+/).length>=3);
+            const last=rows[rows.length-1].trim().split(/\s+/);
+            const cn=+last[2];
+            console.log(`平均配位数 = ${cn}`);
+            // SiO2 中 Si 应为 4 配位，O 应为 2 配位
+            // coord/atom cutoff 2.0 会把 Si-O 都算进来，所以平均值介于 2 和 4 之间
+            console.log(`判读：2.0-4.5 之间为合理（Si=4, O=2 的加权平均约 2.7）`);
+          '
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: md-sio-results
+          path: |
+            md/rdf.dat
+            md/cn.dat
+            md/md.log
+            md/final.data
+            md/sio2.data
+          if-no-files-found: warn
