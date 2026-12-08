@@ -1,22 +1,43 @@
-// verify_md.mjs -- 检查 MD 结果是否是物理的（不是数值爆炸）
-// 判据：温度、密度、能量、原子数都在合理范围
+// verify_md.mjs -- 检查 MD 结果是否是物理的（不是数值爆炸、不是带残余应力）
+//
+// 本文件修的三条（见 AUDIT.md）：
+//   A2: 加压强判据。旧版完全不查压强，run #9 末态 −3.32 GPa 张应力照样判"通过"。
+//   A4: 密度判据改成绝对区间 + 相对实验值，不再硬编码 2.175
+//       （NVT 下体积固定，密度恒等初值，那个检查永远通过）。
+//   A5: analysis.json 缺失/解不出时显式 fail，不再让"没解出来"变成"没报错"。
+//
+// 单位：units metal -> 压强单位是 **bar**（1 GPa = 10000 bar）
+//
+// 数据来源分工：
+//   md.log        -> 热力学量（本文件负责判）
+//   analysis.json -> 结构量（由 analyze_md.mjs 产出，本文件只做最终裁定）
+//
+// 用法: node verify_md.mjs            # 检查当前目录
+//       node verify_md.mjs <dir>      # 检查指定目录
 import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+const DIR = process.argv[2] || '.';
+const P = (f) => join(DIR, f);
 
 const fails = [];
+const warns = [];
 const info = {};
 
-if (!existsSync('md.log')) {
+// ============================================================
+// 1. 读 thermo 表
+// ============================================================
+if (!existsSync(P('md.log'))) {
   console.error('❌ 没有 md.log，MD 没跑起来');
   process.exit(1);
 }
-
-const log = readFileSync('md.log', 'utf8');
-
-// 抽 thermo 表：表头含 Step Temp PotEng ... 之后是数字行
+const log = readFileSync(P('md.log'), 'utf8');
 const lines = log.split('\n');
+
+// 取**最后一个**表头（各阶段各有一个表头，最后一个才是生产段的）
 let headerIdx = -1;
 for (let i = lines.length - 1; i >= 0; i--) {
-  if (/Step\s+Temp\s+PotEng/.test(lines[i])) { headerIdx = i; break; }
+  if (/^\s*Step\s+Temp\s+PotEng/.test(lines[i])) { headerIdx = i; break; }
 }
 if (headerIdx < 0) {
   console.error('❌ 找不到 thermo 表头');
@@ -24,54 +45,242 @@ if (headerIdx < 0) {
 }
 
 const headers = lines[headerIdx].trim().split(/\s+/);
-let lastRow = null;
+const rows = [];
 for (let i = headerIdx + 1; i < lines.length; i++) {
   const p = lines[i].trim().split(/\s+/);
   if (p.length !== headers.length) continue;
-  if (!p.every(x => /^-?[\d.eE+]+$/.test(x))) continue;
-  lastRow = p.map(Number);
+  if (!p.every(x => /^-?[\d.]+(?:[eE][-+]?\d+)?$/.test(x))) continue;
+  rows.push(p.map(Number));
 }
-if (!lastRow) {
+if (!rows.length) {
   console.error('❌ 没有 thermo 数据行');
   process.exit(1);
 }
 
-const get = (name) => {
+const col = (name) => {
   const i = headers.indexOf(name);
-  return i >= 0 ? lastRow[i] : NaN;
+  return i < 0 ? null : rows.map(r => r[i]);
+};
+const last = (name) => { const c = col(name); return c ? c[c.length - 1] : NaN; };
+
+// 生产段内部取平均（跳过前 20% 作为平衡期）
+const mean = (name, skipFrac = 0.2) => {
+  const c = col(name);
+  if (!c) return NaN;
+  const w = c.slice(Math.floor(c.length * skipFrac));
+  return w.reduce((a, b) => a + b, 0) / w.length;
 };
 
-info.step = get('Step');
-info.temp = get('Temp');
-info.potEng = get('PotEng');
-info.totEng = get('TotEng');
-info.press = get('Press');
-info.density = get('Density');
-info.atoms = get('Atoms');
+info.step = last('Step');
+info.temp = mean('Temp');
+info.potEng = mean('PotEng');
+info.totEng = mean('TotEng');
+info.press = mean('Press');
+info.vol = mean('Volume');
+info.density = mean('Density');
+info.atoms = last('Atoms');
 
-console.log('末态 thermo:');
+console.log('生产段 thermo（跳过前 20% 平衡期，取平均）:');
 for (const [k, v] of Object.entries(info)) {
-  console.log(`  ${k} = ${typeof v === 'number' ? v.toFixed(4) : v}`);
+  console.log(`  ${k.padEnd(9)} = ${typeof v === 'number' && isFinite(v) ? v.toFixed(4) : v}`);
 }
 
-// --- 判据 ---
+// ============================================================
+// 2. 热力学判据
+// ============================================================
+
+// --- 数值爆炸 ---
 if (!isFinite(info.totEng)) fails.push(`总能量非有限值（${info.totEng}）—— 数值爆炸`);
-if (info.temp > 5000) fails.push(`温度 ${info.temp} K 失控（淬火后应 ≈300 K）`);
-if (info.temp < 50) fails.push(`温度 ${info.temp} K 过低（可能冻结成不合理结构）`);
-if (info.density < 1.5 || info.density > 3.0) {
-  fails.push(`密度 ${info.density} g/cm3 不合理（SiO2 室温实验值 2.2）`);
-}
+if (!isFinite(info.press)) fails.push(`压强非有限值（${info.press}）—— 数值爆炸`);
+
+// --- 温度 ---
+if (info.temp > 1000) fails.push(`温度 ${info.temp.toFixed(1)} K 失控（生产段应 ≈300 K）`);
+if (info.temp < 250) fails.push(`温度 ${info.temp.toFixed(1)} K 过低（恒温器失效？）`);
+
+// --- 原子数 ---
 if (info.atoms < 100) fails.push(`原子数 ${info.atoms} 太少`);
 
-// 势能符号：凝聚相应该为负
-if (info.potEng > 0) fails.push(`势能 ${info.potEng} eV 为正，说明原子没结合`);
+// --- 势能符号：凝聚相应该为负 ---
+if (info.potEng > 0) fails.push(`势能 ${info.potEng.toFixed(3)} eV/atom 为正，说明原子没结合`);
 
-// 密度应在淬火后仍接近初始（NVT 系综体积固定）
-if (Math.abs(info.density - 2.175) / 2.175 > 0.1) {
-  fails.push(`密度偏离初始太多（${info.density} vs 2.175）`);
+// --- 压强（A2：旧版缺的最关键一条）---
+// units metal 下 Press 单位是 bar。1 GPa = 10000 bar。
+// 非晶 SiO2 体模量 K ≈ 37 GPa，1 GPa 残余应力约对应 2.7% 体积误差。
+// 判据：|P| < 0.5 GPa 通过；0.5~2 GPa 警告；> 2 GPa 失败
+const P_BAR = info.press;
+info.press_GPa = P_BAR / 10000;
+if (Math.abs(P_BAR) > 20000) {
+  fails.push(
+    `压强 ${info.press_GPa.toFixed(2)} GPa 残余应力过大（|P| > 2 GPa）` +
+    ` —— NPT 弛豫不够或时间太短`
+  );
+} else if (Math.abs(P_BAR) > 5000) {
+  warns.push(
+    `压强 ${info.press_GPa.toFixed(2)} GPa 偏高（0.5~2 GPa）` +
+    ` —— 建议延长 NPT 退火或加大 PDAMP`
+  );
 }
 
+// --- 密度（A4）---
+// 非晶 SiO2 实验 2.20 g/cm3；Tersoff 势通常低估 1~3%
+if (!isFinite(info.density)) {
+  fails.push('拿不到密度（thermo_style 里没有 Density？）');
+} else if (info.density < 2.0 || info.density > 2.45) {
+  fails.push(`密度 ${info.density.toFixed(3)} g/cm3 超出 [2.00, 2.45]（实验 2.20）`);
+} else if (Math.abs(info.density - 2.20) / 2.20 > 0.05) {
+  warns.push(`密度 ${info.density.toFixed(3)} g/cm3 偏离实验 2.20 超过 5%`);
+}
+
+// ============================================================
+// 3. 结构判据（读 analyze_md.mjs 产出的 analysis.json）
+// ============================================================
+if (!existsSync(P('analysis.json'))) {
+  fails.push('没有 analysis.json —— 结构没分析，不能算通过（先跑 analyze_md.mjs）');
+} else {
+  let a = null;
+  try {
+    a = JSON.parse(readFileSync(P('analysis.json'), 'utf8'));
+  } catch (e) {
+    fails.push(`analysis.json 解析失败: ${e.message}`);
+  }
+
+  if (a) {
+    // analyze_md.mjs 自己已经判过一遍；这里做**独立复算**，不直接抄它的 verdict
+    // （抄 verdict 就等于让被检查者自己给自己打分）
+
+    // --- RDF ---
+    if (!a.rdf || !isFinite(a.rdf.firstPeakR)) {
+      fails.push('analysis.json 里没有 rdf.firstPeakR —— analyze_md.mjs 没解出 RDF');
+    } else {
+      info.rdfSiO = a.rdf.firstPeakR;
+      const dev = Math.abs(a.rdf.firstPeakR - 1.62) / 1.62;
+      if (dev > 0.08) {
+        fails.push(`Si-O 第一峰 ${a.rdf.firstPeakR.toFixed(3)} Å 偏离文献 1.62 超过 8%`);
+      } else if (dev > 0.05) {
+        warns.push(`Si-O 第一峰 ${a.rdf.firstPeakR.toFixed(3)} Å 偏离文献 1.62 超过 5%`);
+      }
+    }
+
+    // --- 配位数 ---
+    if (!a.coordination || !Array.isArray(a.coordination.siHist) || !a.coordination.nSi) {
+      fails.push('analysis.json 里没有 coordination.siHist —— analyze_md.mjs 没解出结构');
+    } else {
+      const { siHist, oHist, nSi, nO } = a.coordination;
+      const cn4 = (siHist[4] || 0) / nSi;
+      const cn2 = (oHist[2] || 0) / nO;
+      info.siCN4 = cn4;
+      info.oCN2 = cn2;
+
+      // 非晶 SiO2 应 >90% 的 Si 是 4 配位（玻璃网络）
+      if (cn4 < 0.85) {
+        fails.push(
+          `只有 ${(cn4 * 100).toFixed(1)}% 的 Si 是 4 配位（非晶 SiO2 应 >85%）` +
+          ` —— 结构不合格，初始晶体可能没熔透`
+        );
+      } else if (cn4 < 0.90) {
+        warns.push(`Si 4 配位比例 ${(cn4 * 100).toFixed(1)}% 偏低（理想 >90%）`);
+      }
+
+      // 桥氧应 >90%
+      if (cn2 < 0.85) {
+        fails.push(`只有 ${(cn2 * 100).toFixed(1)}% 的 O 是 2 配位（桥氧应 >85%）`);
+      } else if (cn2 < 0.90) {
+        warns.push(`O 2 配位比例 ${(cn2 * 100).toFixed(1)}% 偏低（理想 >90%）`);
+      }
+
+      // --- 键角 ---
+      if (a.angles && isFinite(a.angles.oSiOmean)) {
+        info.oSio = a.angles.oSiOmean;
+        const adev = Math.abs(a.angles.oSiOmean - 109.47);
+        if (adev > 15) {
+          fails.push(`O-Si-O 键角 ${a.angles.oSiOmean.toFixed(2)}° 偏离理想四面体 109.47° 超过 15°`);
+        } else if (adev > 8) {
+          warns.push(`O-Si-O 键角 ${a.angles.oSiOmean.toFixed(2)}° 偏离 109.47° 超过 8°`);
+        }
+      } else {
+        warns.push('没有 O-Si-O 键角数据');
+      }
+
+      // --- 键长 ---
+      if (a.bonds && isFinite(a.bonds.mean)) {
+        info.bond = a.bonds.mean;
+        const bdev = Math.abs(a.bonds.mean - 1.62) / 1.62;
+        if (bdev > 0.08) {
+          fails.push(`Si-O 平均键长 ${a.bonds.mean.toFixed(3)} Å 偏离文献 1.62 超过 8%`);
+        }
+      }
+    }
+  }
+}
+
+// ============================================================
+// 3b. 熔化判据（独立复算，不抄 analyze_md.mjs）
+//
+// 为什么必须有：这是整条链的前提。如果体系根本没熔化，
+// "玻璃结构"就是空话 —— 淬火的只是一块被加热过的晶体。
+// 旧版（run #6~#9）完全没有这一关，只看能量和密度，
+// 而这两者在"振幅变大的固体"和"真液体"之间几乎无法区分。
+//
+// MSD(t) = 6·D·t（三维）。取后 50% 线性区拟合斜率。
+// 单位换算：1 Å²/fs = 1e-20 m² / 1e-15 s = 1e-5 m²/s = 1e4 × 10⁻⁹ m²/s
+// ============================================================
+if (!existsSync(P('msd.dat'))) {
+  fails.push('没有 msd.dat —— 无法证明体系熔化过，玻璃结构结论不成立');
+} else {
+  const ml = readFileSync(P('msd.dat'), 'utf8').split('\n');
+  const pts = [];
+  for (const l of ml) {
+    if (/^\s*#/.test(l)) continue;
+    const p = l.trim().split(/\s+/);
+    if (p.length < 2) continue;
+    const t = +p[0], m = +p[1];
+    if (Number.isFinite(t) && Number.isFinite(m)) pts.push([t, m]);
+  }
+  if (pts.length < 10) {
+    fails.push(`msd.dat 只有 ${pts.length} 个点，不足以算扩散系数`);
+  } else {
+    const seg = pts.slice(Math.floor(pts.length * 0.5));
+    const n = seg.length;
+    const sx = seg.reduce((s, q) => s + q[0], 0);
+    const sy = seg.reduce((s, q) => s + q[1], 0);
+    const sxx = seg.reduce((s, q) => s + q[0] * q[0], 0);
+    const sxy = seg.reduce((s, q) => s + q[0] * q[1], 0);
+    const den = n * sxx - sx * sx;
+    const slope = Math.abs(den) < 1e-12 ? 0 : (n * sxy - sx * sy) / den;
+    const d1e9 = (slope / 6) * 1e4;
+    const msdEnd = pts[pts.length - 1][1];
+    const spanPs = (pts[pts.length - 1][0] - pts[0][0]) / 1000;
+    info.msdEnd = msdEnd;
+    info.D_1e9 = d1e9;
+    info.msdSpanPs = spanPs;
+
+    // 阈值：玻璃/晶体 D < 1e-12 m²/s（本尺度表现为 0，10 ps 内 MSD < 0.001 Å²）；
+    // 液体 D ~ 1e-9 m²/s（10 ps 内 MSD ~ 6 Å²）。两边差 3 个数量级以上，
+    // 取 MSD 0.5 Å² / D 0.01 作为分界，留足余量。
+    if (msdEnd < 0.5 || d1e9 < 0.01) {
+      fails.push(
+        `体系没熔化：${spanPs.toFixed(1)} ps 内 MSD 仅 ${msdEnd.toFixed(3)} Å²，` +
+        `D = ${d1e9.toExponential(2)}×10⁻⁹ m²/s —— ` +
+        `温度不够或熔化时间太短，后续玻璃结构结论无意义`
+      );
+    } else if (msdEnd < 5.0) {
+      warns.push(
+        `熔体扩散偏慢：MSD ${msdEnd.toFixed(2)} Å²，D = ${d1e9.toExponential(2)}×10⁻⁹ m²/s ` +
+        `（液体典型 >5 Å² / >1e-9）`
+      );
+    }
+  }
+}
+
+// ============================================================
+// 4. 汇总
+// ============================================================
 console.log('');
+if (warns.length) {
+  console.log('⚠️  警告:');
+  for (const w of warns) console.log(`   - ${w}`);
+  console.log('');
+}
 if (fails.length) {
   console.log('❌ 物理检查失败:');
   for (const f of fails) console.log(`   - ${f}`);

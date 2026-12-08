@@ -1,77 +1,146 @@
-# sio2_amorph.in -- SiO2 熔融-淬火，得到非晶，统计结构
+# sio2_amorph.in -- SiO2 熔融-淬火制备非晶，统计结构
 #
-# 输入：sio2.data（由 make_sio2.mjs 生成的 beta-cristobalite）
-# 判据（文献）：
-#   Si-O 第一近邻 RDF 峰 ≈ 1.62 Å
-#   Si 配位数 ≈ 4
-#   密度 ≈ 2.2 g/cm3
+# 输入：sio2.data（make_sio2.mjs 生成，O 在 Si-Si 键中点，全 4 配位）
+#
+# ============================================================
+# 这一版修的五个问题（见 AUDIT.md）
+# ============================================================
+# A2  负压 −3.3 GPa：旧版全程 NVT，盒子冻在 beta-cristobalite 的 21.48 Å，
+#     淬火后残留巨大张应力。-> 淬火与退火改用 NPT，让盒子自己找到零压体积。
+# A6  初始结构有 50% 的 Si 只有 2 个 O 邻居（手写 O 坐标错的后果）
+#     -> 由 make_sio2.mjs 从 Si-Si 键中点算 O，并硬自检 4 配位 / 2 配位。
+# A7  生产段太短：5 ps -> 50 ps。
+# A10 熔化不充分且无判据：3000 K / 10 ps 无法抹掉初始结构记忆。
+#     -> 熔化 30 ps + 平衡 10 ps，并用 MSD 证明它是液体。
+# A11 没有"熔了没有"的客观判据：旧版只看能量。
+#     -> 加 MSD，算扩散系数 D。固体 D≈0，液体 D>0，
+#        这是唯一能区分"熔化"和"只是振动变大"的判据。
+#
+# ============================================================
+# 阶段设计
+# ============================================================
+#   0. NVT 熔化 TEMP K  MELT_PS ps   固定体积，防高温 NPT 把体系推成气态
+#   1. NVT 熔体 MSD    10 ps         证明是液体（D > 0）
+#   2. NPT 淬火 TEMP -> 300 K  QUENCH_PS ps
+#   3. NPT 退火 300 K  ANNEAL_PS ps  释放残余应力，盒子收敛到零压
+#   4. NVT 生产 300 K  PROD_PS ps    收集 RDF / 结构统计
+#
+# 单位：metal（Å, fs, eV, bar, K, g/cm3）
+# 注意：metal 单位下 Press 是 **bar**，1 GPa = 10000 bar
 
 units           metal
 atom_style      atomic
 boundary        p p p
 
-variable        TEMP     index 3000
-variable        NSTEPS   index 20000
-variable        SEED     index 12345
+variable        TEMP        index 3500
+variable        MELT_PS     index 30
+variable        QUENCH_PS   index 100
+variable        ANNEAL_PS   index 50
+variable        PROD_PS     index 50
+variable        SEED        index 12345
+variable        TDAMP       index 0.1
+variable        PDAMP       index 1.0
+
+# 把 ps 换算成步数（dt = 0.001 ps = 1 fs）
+variable        meltSteps   equal round(${MELT_PS}*1000)
+variable        quenchSteps equal round(${QUENCH_PS}*1000)
+variable        annealSteps equal round(${ANNEAL_PS}*1000)
+variable        prodSteps   equal round(${PROD_PS}*1000)
 
 read_data       sio2.data
 
 # ---------- 势函数 ----------
+# Munetoh 2007 Tersoff（NIST 收录，Lucas Hale 验证）
+# 截断：Si-Si 2.80, Si-O 2.366, O-O 2.00 Å
 pair_style      tersoff
 pair_coeff      * * Si-O.tersoff Si O
 
 neighbor        2.0 bin
 neigh_modify    delay 0 every 1 check yes
 
-# compute rdf cutoff 8.0 + skin 2.0 = 10.0，必须大于 ghost 范围（默认 = 截断+skin）
-# 否则报 "cutoff plus skin exceeds ghost atom range"
+# compute rdf cutoff + skin 必须 < ghost 范围
 comm_modify     cutoff 6.0
 
-thermo_style    custom step temp pe ke etotal press density atoms
+thermo_style    custom step temp pe ke etotal press vol density atoms
 thermo          500
 thermo_modify   flush yes
 
-# ---------- 阶段 1：熔化（3000 K, 10 ps）----------
-velocity        all create ${TEMP} ${SEED} dist gaussian mom yes rot yes
-fix             melt all nvt temp ${TEMP} ${TEMP} 0.1
 timestep        0.001
-run             10000
 
-# ---------- 阶段 2：淬火到 300 K ----------
-unfix           melt
-fix             quench all nvt temp 300.0 300.0 0.1
-run             ${NSTEPS}
+# ============================================================
+# 阶段 0：熔化平衡（NVT，${TEMP} K，${MELT_PS} ps）
+# ============================================================
+velocity        all create ${TEMP} ${SEED} dist gaussian mom yes rot yes
+fix             melt all nvt temp ${TEMP} ${TEMP} ${TDAMP}
+run             ${meltSteps}
 
-# ---------- 阶段 3：生产段，收集统计 ----------
-unfix           quench
+# ============================================================
+# 阶段 1：熔体扩散测量（NVT，${TEMP} K，10 ps）
+#   为什么要测：这是唯一能区分"真熔了"和"只是振幅变大"的客观判据。
+#   判据：10 ps 内 MSD < 0.5 Å² 说明还是固体，> 5 Å² 才是液体。
+# ============================================================
 reset_timestep  0
-fix             prod all nvt temp 300.0 300.0 0.1
+compute         msd all msd com yes
+fix             msdf all ave/time 100 1 100 c_msd[4] file msd.dat
+run             10000
+unfix           msdf
+uncompute       msd
 
-# 四对：Si-Si, Si-O, O-Si, O-O（LAMMPS 语法是类型对，不是距离范围）
-# ghost 范围 = tersoff 截断 + skin ≈ 4.8 Å。RDF cutoff 必须 < 它
-# 4.0 Å 已覆盖 Si-O(1.62)、O-O(2.63)、Si-Si(3.10) 三个近邻峰
+# ============================================================
+# 阶段 2：NPT 淬火（${TEMP} -> 300 K，${QUENCH_PS} ps）
+#   用 NPT 而不是 NVT：让盒子随温度收缩，避免淬火后残留张应力。
+#   iso 0.0 0.0 = 各向同性耦合到 0 bar
+# ============================================================
+unfix           melt
+fix             quench all npt temp ${TEMP} 300.0 ${TDAMP} iso 0.0 0.0 ${PDAMP}
+run             ${quenchSteps}
+
+# ============================================================
+# 阶段 3：NPT 退火（300 K，${ANNEAL_PS} ps）—— 释放残余应力
+# ============================================================
+unfix           quench
+fix             anneal all npt temp 300.0 300.0 ${TDAMP} iso 0.0 0.0 ${PDAMP}
+run             ${annealSteps}
+
+# ============================================================
+# 阶段 4：生产段（NVT，300 K，${PROD_PS} ps）
+#   结构已弛豫到零压，固定体积收集更干净的统计
+# ============================================================
+unfix           anneal
+reset_timestep  0
+fix             prod all nvt temp 300.0 300.0 ${TDAMP}
+
+# RDF：四对类型组合（1 1 = Si-Si, 1 2 = Si-O, 2 1 = O-Si, 2 2 = O-O）
 compute         rdf all rdf 300 1 1 1 2 2 1 2 2 cutoff 4.0
-fix             rdfx all ave/time 100 1 100 c_rdf[*] file rdf.dat mode vector
+fix             rdfx all ave/time 200 1 200 c_rdf[*] file rdf.dat mode vector
 
-# coord/atom 是 per-atom 量，必须先用 compute reduce 聚合才能给 fix ave/time
+# coord/atom 是 per-atom 量，必须用 compute reduce 聚合
 compute         cn      all coord/atom cutoff 2.0 2
-compute         cn_sum  all reduce sum c_cn
 compute         cn_avg  all reduce ave c_cn
-variable        cnmean  equal c_cn_avg
-fix             cnx all ave/time 200 1 200 c_cn_avg file cn.dat
+fix             cnx all ave/time 400 1 400 c_cn_avg file cn.dat
 
-run             5000
+run             ${prodSteps}
 
 write_data      final.data
 
-# ---------- 最终结构统计 ----------
-# count() 的第一个参数是 group，不是 type。先建 group 再数
+# ============================================================
+# 最终统计
+# ============================================================
 group           Si type 1
 group           O  type 2
-variable        nSi equal count(Si)
-variable        nO  equal count(O)
-variable        rho equal density
-variable        pef equal pe/atoms
+variable        nSi     equal count(Si)
+variable        nO      equal count(O)
+variable        rho     equal density
+variable        pef     equal pe/atoms
+variable        pnow    equal press
+variable        volnow  equal vol
+variable        lx      equal lx
+variable        ly      equal ly
+variable        lz      equal lz
+
 print           "RESULT_ATOMS nSi=${nSi} nO=${nO}"
 print           "RESULT_DENSITY rho=${rho}"
 print           "RESULT_ENERGY pe_per_atom=${pef}"
+print           "RESULT_PRESSURE p=${pnow}"
+print           "RESULT_VOLUME vol=${volnow}"
+print           "RESULT_BOX lx=${lx} ly=${ly} lz=${lz}"

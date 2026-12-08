@@ -6,28 +6,40 @@ name: md-sio
 #   1. 手机容器装 LAMMPS 需要升级 libc6，会让 DSH 起不来
 #   2. 用户纪律：计算一律上服务器
 #
-# 产出：RDF、配位数、密度的数值结果作为 artifact 传回
+# 产出：MSD（判液体）、RDF、配位数、键角、密度、压强，作为 artifact 传回
 
 on:
   workflow_dispatch:
     inputs:
       cells:
         description: '晶胞数（2 -> 192 原子, 3 -> 648 原子, 4 -> 1536 原子）'
-        default: '3'
+        default: '4'
         required: true
       temperature:
         description: '熔化温度 (K)'
-        default: '3000'
+        default: '3500'
         required: true
-      quench_steps:
-        description: '淬火步数（每步 1 fs）'
-        default: '20000'
+      melt_ps:
+        description: '熔化时长 (ps)'
+        default: '30'
+        required: true
+      quench_ps:
+        description: '淬火时长 (ps)'
+        default: '100'
+        required: true
+      anneal_ps:
+        description: '退火时长 (ps)'
+        default: '50'
+        required: true
+      prod_ps:
+        description: '生产段时长 (ps)'
+        default: '50'
         required: true
 
 jobs:
   md:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: md
@@ -58,56 +70,35 @@ jobs:
 
       - name: Generate SiO2 structure
         run: |
+          # 生成器自带三道硬自检（化学计量 / 最小间距 / 每 Si 恰 4 个 O）
           node inputs/make_sio2.mjs ${{ inputs.cells }} > sio2.data
           head -12 sio2.data
           echo "--- 原子数 ---"
           grep -E '^[0-9]+ atoms' sio2.data
 
-      - name: Verify structure before running
+      - name: Verify initial crystal is perfect
         run: |
-          # 最小间距必须 > 1.2 Å，否则 Tersoff 会在第一步爆炸
-          node -e '
-            const fs=require("fs");
-            const t=fs.readFileSync("sio2.data","utf8").split("\n");
-            let i=t.findIndex(l=>/Atoms/i.test(l));
-            const atoms=[];
-            for(let k=i+1;k<t.length;k++){
-              const p=t[k].trim().split(/\s+/);
-              if(p.length<5) continue;
-              atoms.push({t:+p[1],x:+p[2],y:+p[3],z:+p[4]});
-            }
-            const box=t.find(l=>/xlo xhi/.test(l)).trim().split(/\s+/);
-            const L=+box[1];
-            let rmin=1e9;
-            for(let a=0;a<atoms.length;a++)
-              for(let b=a+1;b<atoms.length;b++){
-                let dx=Math.abs(atoms[b].x-atoms[a].x),dy=Math.abs(atoms[b].y-atoms[a].y),dz=Math.abs(atoms[b].z-atoms[a].z);
-                if(dx>L/2)dx=L-dx; if(dy>L/2)dy=L-dy; if(dz>L/2)dz=L-dz;
-                const r=Math.hypot(dx,dy,dz);
-                if(r<rmin)rmin=r;
-              }
-            const nSi=atoms.filter(a=>a.t===1).length;
-            const nO=atoms.filter(a=>a.t===2).length;
-            console.log(`原子 ${atoms.length} (${nSi} Si + ${nO} O), 盒子 ${L} Å`);
-            console.log(`最小间距 ${rmin.toFixed(3)} Å`);
-            if(rmin<1.2){console.log("❌ 间距太小");process.exit(1);}
-            if(Math.abs(nO/nSi-2)>0.01){console.log("❌ 化学计量错");process.exit(1);}
-            console.log("✅ 结构检查通过");
-          '
+          # 独立脚本（不复用分析器代码）验证初始结构：
+          #   Si 必须 100% 4 配位、O 必须 100% 2 配位、键角 109.47°
+          # 这一关不过，后面"玻璃结构不合格"就无从归因。
+          node inputs/check_crystal.mjs sio2.data
 
       - name: Run MD
         run: |
           lmp -in inputs/sio2_amorph.in \
               -var TEMP ${{ inputs.temperature }} \
-              -var NSTEPS ${{ inputs.quench_steps }} \
+              -var MELT_PS ${{ inputs.melt_ps }} \
+              -var QUENCH_PS ${{ inputs.quench_ps }} \
+              -var ANNEAL_PS ${{ inputs.anneal_ps }} \
+              -var PROD_PS ${{ inputs.prod_ps }} \
               -var SEED ${{ github.run_number }} \
               -log md.log
 
+      - name: Analyze structure
+        run: node analyze_md.mjs
+
       - name: Verify results are physical
         run: node verify_md.mjs
-
-      - name: Analyze Si-O coordination
-        run: node analyze_md.mjs
 
       - name: Upload artifacts
         if: always()
@@ -115,6 +106,7 @@ jobs:
         with:
           name: md-sio-results
           path: |
+            md/msd.dat
             md/rdf.dat
             md/cn.dat
             md/md.log
