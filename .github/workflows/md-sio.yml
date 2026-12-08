@@ -104,43 +104,10 @@ jobs:
               -log md.log
 
       - name: Verify results are physical
-        run: |
-          node -e '
-            const fs=require("fs");
-            const log=fs.readFileSync("md.log","utf8");
-            // 抽最后一段 thermo
-            const lines=log.split("\n").filter(l=>/^\s+\d+\s+[\d.eE+-]+\s+[\d.eE+-]+/.test(l));
-            if(!lines.length){console.log("❌ 没有 thermo 输出");process.exit(1);}
-            const last=lines[lines.length-1].trim().split(/\s+/).map(Number);
-            const [step,temp,pe,ke,etot,press,density,atoms]=last;
-            console.log(`末态: T=${temp} K, E=${etot} eV, 密度=${density} g/cm3, 原子=${atoms}`);
-            let bad=false;
-            if(!isFinite(etot)){console.log("❌ 能量不是有限值（爆炸）");bad=true;}
-            if(temp>5000){console.log("❌ 温度失控");bad=true;}
-            if(density<1||density>4){console.log(`❌ 密度 ${density} 不合理（SiO2 应 ≈2.2）`);bad=true;}
-            if(atoms<100){console.log("❌ 原子数异常");bad=true;}
-            if(bad)process.exit(1);
-            console.log("✅ 物理检查通过");
-          '
-          echo "--- RDF 前几行 ---"
-          head -5 rdf.dat || true
-          echo "--- 配位数统计 ---"
-          tail -3 cn.dat || true
+        run: node verify_md.mjs
 
       - name: Analyze Si-O coordination
-        run: |
-          node -e '
-            const fs=require("fs");
-            if(!fs.existsSync("cn.dat")){console.log("无 cn.dat");process.exit(0);}
-            const rows=fs.readFileSync("cn.dat","utf8").split("\n")
-              .filter(l=>/^\s*\d+/.test(l)&&l.split(/\s+/).length>=3);
-            const last=rows[rows.length-1].trim().split(/\s+/);
-            const cn=+last[2];
-            console.log(`平均配位数 = ${cn}`);
-            // SiO2 中 Si 应为 4 配位，O 应为 2 配位
-            // coord/atom cutoff 2.0 会把 Si-O 都算进来，所以平均值介于 2 和 4 之间
-            console.log(`判读：2.0-4.5 之间为合理（Si=4, O=2 的加权平均约 2.7）`);
-          '
+        run: node analyze_md.mjs
 
       - name: Upload artifacts
         if: always()
@@ -153,4 +120,5 @@ jobs:
             md/md.log
             md/final.data
             md/sio2.data
+            md/analysis.json
           if-no-files-found: warn
