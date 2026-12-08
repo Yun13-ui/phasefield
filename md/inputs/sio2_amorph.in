@@ -65,8 +65,13 @@ run             5000
 write_data      final.data
 
 # ---------- 最终结构统计 ----------
-variable        nSi equal count(type,1)
-variable        nO  equal count(type,2)
-print           "ATOMS: Si=${nSi} O=${nO}"
+# count() 的第一个参数是 group，不是 type。先建 group 再数
+group           Si type 1
+group           O  type 2
+variable        nSi equal count(Si)
+variable        nO  equal count(O)
 variable        rho equal density
-print           "DENSITY: ${rho}"
+variable        pef equal pe/atoms
+print           "RESULT_ATOMS nSi=${nSi} nO=${nO}"
+print           "RESULT_DENSITY rho=${rho}"
+print           "RESULT_ENERGY pe_per_atom=${pef}"
