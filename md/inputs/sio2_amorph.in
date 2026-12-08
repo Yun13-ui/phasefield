@@ -47,9 +47,12 @@ fix             prod all nvt temp 300.0 300.0 0.1
 compute         rdf all rdf 300 1 1 1 2 2 1 2 2 cutoff 8.0
 fix             rdfx all ave/time 100 1 100 c_rdf[*] file rdf.dat mode vector
 
-# Si 周围 O 的配位数（只看 1-2 对）
-compute         cn  all coord/atom cutoff 2.0 2
-fix             cnx all ave/time 200 1 200 c_cn file cn.dat
+# coord/atom 是 per-atom 量，必须先用 compute reduce 聚合才能给 fix ave/time
+compute         cn      all coord/atom cutoff 2.0 2
+compute         cn_sum  all reduce sum c_cn
+compute         cn_avg  all reduce ave c_cn
+variable        cnmean  equal c_cn_avg
+fix             cnx all ave/time 200 1 200 c_cn_avg file cn.dat
 
 run             5000
 
