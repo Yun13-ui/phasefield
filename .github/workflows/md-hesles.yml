@@ -1,0 +1,116 @@
+name: md-hesles
+
+# HES/LES 判定实验（Dechant et al., JPCC 2026, DOI 10.1021/acs.jpcc.6c00944）
+#
+# 背景：a-SiO2 熔淬模拟的结构缺陷（短 Si-Si ~2.4 Å、边共享四面体、三配位 Si）
+# 不是冷却速率造成的，而是"淬火时液体还在高能态 HES"造成的。
+# 判据 = 最小 Si-Si 距离：HES ≈ 2.3 Å，LES ≈ 2.6 Å。
+#
+# 上一轮（CI run 48218229381，5500 K / 熔 30 ps）实测：熔化段 51 帧全在 HES，
+# 3 配位 Si 有 40~59/216，淬火后只有 74.5% 的四配位 Si。
+#
+# 本 workflow 分离两个变量：
+#   (1) 熔化时间：10 ps → 100 ps（论文用 100 ps）
+#   (2) 熔化温度：5500 K（比熔点高 8%）→ 5300 K（只高 4%）
+#
+# 判据：hesles.mjs 逐帧算最小 Si-Si，> 2.5 Å 记为 LES 帧。
+
+on:
+  workflow_dispatch:
+    inputs:
+      cells:
+        description: '晶胞重复数（3 → 648 原子）'
+        default: '3'
+      temps:
+        description: '熔化温度列表（逗号分隔）'
+        default: '5300,5500'
+      melt_ps:
+        description: '保温时长（ps）'
+        default: '100'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          python3 -c "
+          import json
+          t=[x.strip() for x in '${{ inputs.temps }}'.split(',') if x.strip()]
+          print('matrix=' + json.dumps({'temp': t}))
+          " >> $GITHUB_OUTPUT
+
+  scan:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install LAMMPS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lammps
+
+      - name: Generate SiO2 structure
+        working-directory: md
+        run: node inputs/make_sio2.mjs ${{ inputs.cells }} bent
+
+      - name: Verify initial crystal is perfect
+        working-directory: md
+        run: node inputs/check_crystal.mjs sio2.data 1.610
+
+      - name: Lint LAMMPS input
+        working-directory: md
+        run: node inputs/incheck.mjs inputs/hesles.in
+
+      - name: Run MD
+        working-directory: md
+        run: |
+          lmp -in inputs/hesles.in \
+              -var TEMP ${{ matrix.temp }} \
+              -var MELT_PS ${{ inputs.melt_ps }} \
+              -var SEED ${{ github.run_number }} \
+              -log md_hl.log
+
+      - name: Judge HES vs LES
+        working-directory: md
+        run: node hesles.mjs traj_hl.dump | tee hesles.txt
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hesles-${{ matrix.temp }}K
+          path: |
+            md/traj_hl.dump
+            md/md_hl.log
+            md/hesles.txt
+            md/final_hl.data
+            md/sio2.data
+          if-no-files-found: warn
+
+  summarize:
+    needs: scan
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hesles-*
+          path: hl
+      - name: Summarize
+        run: node md/hesles_summary.mjs hl

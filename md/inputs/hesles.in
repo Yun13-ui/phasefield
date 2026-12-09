@@ -1,0 +1,79 @@
+# HES/LES 判定实验：熔体到底能不能进入低能态
+#
+# 背景（Dechant et al., J. Phys. Chem. C 2026, 130, 2148-2152,
+#       DOI 10.1021/acs.jpcc.6c00944, PMC13200183）：
+#   a-SiO2 熔淬模拟里的结构缺陷（Si-Si ~2.4 Å 短键、边共享 SiO4 四面体、
+#   三配位 Si）**不是冷却速率造成的**，而是"淬火时液体还处在高能态 HES"造成的。
+#   判据是**最小 Si-Si 距离**：HES ≈ 2.3 Å（有短 Si-Si），LES ≈ 2.6 Å（无缺陷）。
+#   他们还指出：熔体温度不宜过高，否则热涨落会让体系在 HES/LES 间来回跳。
+#
+# 我在 CI run 48218229381（5500 K，熔 30 ps）上实测：
+#   熔化段 51 帧**全部**是 HES，最小 Si-Si 在 1.91~2.46 Å 震荡，
+#   3 配位 Si 有 40~59/216，从未进入 LES → 淬火后 74.5% 四配位。
+#
+# 本实验分离两个变量：
+#   (1) 时间：10 ps 太短，论文用 100 ps
+#   (2) 温度：5500 K 比该势熔点（实测 ≈5100 K）高 8%，热涨落可能过强
+#
+# 输出 traj_hl.dump 供 hesles.mjs 逐帧判 HES/LES。
+
+variable TEMP    index 5300
+variable MELT_PS index 100
+variable SEED    index 12345
+variable TDAMP   index 0.1
+variable PDAMP   index 0.5
+variable T0      index 300
+variable RAMP_PS index 2.0
+variable NRAMP   index 10
+
+units           metal
+atom_style      atomic
+boundary        p p p
+
+read_data       sio2.data
+
+pair_style      tersoff
+pair_coeff      * * Si-O.tersoff Si O
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+timestep        0.001
+comm_modify     cutoff 6.0
+
+thermo          500
+thermo_style    custom step temp pe ke etotal press vol density atoms
+
+# --- 成核种子：扰动位置而不是速度（随机速度会被完美晶体平均掉）---
+velocity        all create 300.0 ${SEED} dist gaussian mom yes rot yes
+displace_atoms  all random 0.25 0.25 0.25 ${SEED} units box
+print           "RESULT_PERTURB 0.25 A random displacement applied"
+
+# --- 阶梯升温：避免 300 K 一步跳到 TEMP 时潜热突释把恒压器带过冲 ---
+variable        rampSteps equal round(${RAMP_PS}*1000)
+variable        holdSteps equal round(${MELT_PS}*1000)
+variable        dT equal (${TEMP}-${T0})/${NRAMP}
+variable        i loop ${NRAMP}
+
+label           ramp_loop
+  variable Tnow equal ${T0}+${dT}*${i}
+  fix heat all npt temp ${Tnow} ${Tnow} ${TDAMP} iso 0.0 0.0 ${PDAMP}
+  run ${rampSteps}
+  unfix heat
+  next i
+  jump SELF ramp_loop
+
+# --- 长时间保温 + 逐帧 dump，观察最小 Si-Si 的演化 ---
+fix hold all npt temp ${TEMP} ${TEMP} ${TDAMP} iso 0.0 0.0 ${PDAMP}
+dump dhl all custom 500 traj_hl.dump id type x y z
+dump_modify dhl sort id
+run ${holdSteps}
+undump dhl
+unfix hold
+
+print "RESULT_TEMP t=$(temp:%.2f)"
+print "RESULT_PRESSURE p=$(press:%.2f)"
+print "RESULT_VOLUME vol=$(vol:%.4f)"
+print "RESULT_DENSITY rho=$(density:%.5f)"
+print "RESULT_ENERGY pe_total=$(pe:%.6f) natoms=$(atoms:%.0f)"
+
+write_data final_hl.data
