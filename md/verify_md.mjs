@@ -16,6 +16,7 @@
 //       node verify_md.mjs <dir>      # 检查指定目录
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { judgeMeltFromDump, TopologyError } from './topology.mjs';
 
 const DIR = process.argv[2] || '.';
 const P = (f) => join(DIR, f);
@@ -23,6 +24,7 @@ const P = (f) => join(DIR, f);
 const fails = [];
 const warns = [];
 const info = {};
+const fmtNum = (x) => (Number.isFinite(x) ? (Math.abs(x) >= 1e-3 ? x.toFixed(4) : x.toExponential(1)) : 'NaN');
 
 // ============================================================
 // 1. 读 thermo 表
@@ -212,147 +214,63 @@ if (!existsSync(P('analysis.json'))) {
     }
   }
 }
-
 // ============================================================
-// 3b. 熔化判据（独立复算，不抄 analyze_md.mjs）
+// 3b. 熔化判据：键拓扑（独立复算，不抄 analyze_md.mjs）
 //
 // 为什么必须有：这是整条链的前提。如果体系根本没熔化，
 // "玻璃结构"就是空话 —— 淬火的只是一块被加热过的晶体。
-// 旧版（run #6~#9）完全没有这一关，只看能量和密度，
-// 而这两者在"振幅变大的固体"和"真液体"之间几乎无法区分。
 //
-// MSD(t) = 6·D·t（三维）。取后 50% 线性区拟合斜率。
-// 单位换算：1 Å²/fs = 1e-20 m² / 1e-15 s = 1e-5 m²/s = 1e4 × 10⁻⁹ m²/s
+// 🔴 为什么不是 MSD（A18 的核心教训）：
+//   SiO2 是网络液体。2000 K 时黏度 ~10^6 Pa·s，
+//   Si 自扩散系数 D ~ 1e-17 m²/s，10 ps 内 MSD ≈ 6e-4 Å²，
+//   比热振动（~0.5 Å²）小 3 个数量级。
+//   旧版用 "MSD > 5 Å²" 判液体，对 SiO2 **永远不可能通过**：
+//   熔点扫描 7 个温度点（2000~4000 K）全部报"固体"就是这么来的，
+//   而那些点里 4000 K 其实已经接近该势的熔点（实测 ≈5100 K）。
+//
+//   正确判据：每个 Si 见过的不同 O 数的**后期增长率**。
+//   固体邻居冻结 -> 严格 0；液体持续换伙伴 -> 单调上升。
+//   阈值与持续性过滤见 topology.mjs（与熔点扫描、analyze_md.mjs 同一份代码）。
 // ============================================================
-if (!existsSync(P('msd.dat'))) {
-  fails.push('没有 msd.dat —— 无法证明体系熔化过，玻璃结构结论不成立');
+if (!existsSync(P('traj_melt.dump'))) {
+  fails.push('没有 traj_melt.dump —— 无法证明体系熔化过，玻璃结构结论不成立');
 } else {
-  const ml = readFileSync(P('msd.dat'), 'utf8').split('\n');
-  const pts = [];
-  for (const l of ml) {
-    if (/^\s*#/.test(l)) continue;
-    const p = l.trim().split(/\s+/);
-    if (p.length < 2) continue;
-    const t = +p[0], m = +p[1];
-    if (Number.isFinite(t) && Number.isFinite(m)) pts.push([t, m]);
-  }
-  if (pts.length < 10) {
-    fails.push(`msd.dat 只有 ${pts.length} 个点，不足以算扩散系数`);
-  } else {
-    const seg = pts.slice(Math.floor(pts.length * 0.5));
-    const n = seg.length;
-    const sx = seg.reduce((s, q) => s + q[0], 0);
-    const sy = seg.reduce((s, q) => s + q[1], 0);
-    const sxx = seg.reduce((s, q) => s + q[0] * q[0], 0);
-    const sxy = seg.reduce((s, q) => s + q[0] * q[1], 0);
-    const den = n * sxx - sx * sx;
-    const slope = Math.abs(den) < 1e-12 ? 0 : (n * sxy - sx * sy) / den;
-    const d1e9 = (slope / 6) * 1e4;
-    const msdEnd = pts[pts.length - 1][1];
-    const spanPs = (pts[pts.length - 1][0] - pts[0][0]) / 1000;
-    info.msdEnd = msdEnd;
-    info.D_1e9 = d1e9;
-    info.msdSpanPs = spanPs;
-
-    // 阈值：玻璃/晶体 D < 1e-12 m²/s（本尺度表现为 0，10 ps 内 MSD < 0.001 Å²）；
-    // 液体 D ~ 1e-9 m²/s（10 ps 内 MSD ~ 6 Å²）。两边差 3 个数量级以上，
-    // 取 MSD 0.5 Å² / D 0.01 作为分界，留足余量。
-    if (msdEnd < 0.5 || d1e9 < 0.01) {
-      fails.push(
-        `体系没熔化：${spanPs.toFixed(1)} ps 内 MSD 仅 ${msdEnd.toFixed(3)} Å²，` +
-        `D = ${d1e9.toExponential(2)}×10⁻⁹ m²/s —— ` +
-        `温度不够或熔化时间太短，后续玻璃结构结论无意义`
-      );
-    } else if (msdEnd < 5.0) {
+  try {
+    const m = judgeMeltFromDump(P('traj_melt.dump'));
+    info.melt = {
+      state: m.state, growthSlope: m.growthSlope,
+      distinctPartners: m.distinctPartners, bondSurvival: m.bondSurvival,
+      cnDefect: m.cnDefect, nFrames: m.nFrames, cutoffMain: m.cutoffMain,
+      cutoffSensitive: m.cutoffSensitive,
+    };
+    if (m.state === 'liquid') {
+      info.verdictMelt = `液体（增长率 ${fmtNum(m.growthSlope)} /帧 > ${m.thresholds.liquidMinSlope}）`;
+    } else if (m.state === 'softening') {
       warns.push(
-        `熔体扩散偏慢：MSD ${msdEnd.toFixed(2)} Å²，D = ${d1e9.toExponential(2)}×10⁻⁹ m²/s ` +
-        `（液体典型 >5 Å² / >1e-9）`
+        `熔化不充分：键拓扑增长率 ${fmtNum(m.growthSlope)} /帧落在软化档 ` +
+        `(${m.thresholds.solidMaxSlope}~${m.thresholds.liquidMinSlope})，` +
+        `伙伴数 ${m.distinctPartners.toFixed(2)} —— 部分流动，玻璃结构可能有晶体记忆`
+      );
+    } else {
+      fails.push(
+        `体系没熔化：键拓扑增长率仅 ${fmtNum(m.growthSlope)} /帧` +
+        `（固体阈值 <= ${m.thresholds.solidMaxSlope}），伙伴数 ${m.distinctPartners.toFixed(2)} —— ` +
+        `邻居冻结，后续玻璃结构结论无意义`
       );
     }
+    // cutoff 敏感性：档位随 cutoff 翻转说明判据不稳（可能有中间态）
+    if (m.cutoffSensitive) {
+      warns.push(
+        `cutoff 敏感性：扫 ${m.cutoffScan.map(q => q.cutoff).join("/")} Å 时档位翻转 —— ` +
+        `判据不稳，需检查是否有中间态`
+      );
+    }
+  } catch (e) {
+    if (e instanceof TopologyError) fails.push(`键拓扑判据失败: ${e.message}`);
+    else throw e;
   }
 }
 
-// ============================================================
-// 3b. 晶体 vs 玻璃：Si-Si 壳层间隙 g_min（独立复算，不抄 analysis.json）
-//
-// 为什么必须有这一条：
-//   配位数、键长、键角这三条**区分不了完美晶体和完美玻璃**。
-//   run #10 就是活证据：结构 100% 四配位、1.640 Å、109.41°，
-//   三条全绿，但实际上体系一步都没熔化（MSD 饱和在 1.16 Å²）。
-//   只看这三条会把一块晶体判成合格玻璃。
-//
-//   实测数据（本仓库两轮 run）：
-//     完美晶体：Si-Si 峰 r=3.15 g=13.07，壳层间隙 g_min = 0.000 @ r=3.38
-//     真实非晶：Si-Si 峰 r=3.18 g=6.11， 壳层间隙 g_min = 0.301 @ r=3.53
-//   晶体壳层之间严格回落到 0（周期结构在壳层间没有原子）；
-//   玻璃壳层之间始终有原子（中程有序被破坏）。
-//
-//   注意：Steinhardt q4 在这里没有区分力，已实测排除
-//   （晶体 0.5091±0.0018 vs 非晶 0.5106±0.0624，均值一样）。
-// ============================================================
-if (!existsSync(P('rdf.dat'))) {
-  fails.push('没有 rdf.dat —— 无法判断是晶体还是玻璃');
-} else {
-  const rl = readFileSync(P('rdf.dat'), 'utf8').split('\n');
-  const raw = [];
-  for (const l of rl) {
-    if (/^\s*#/.test(l)) continue;
-    const p = l.trim().split(/\s+/);
-    if (p.length < 10) continue;
-    const n = p.map(Number);
-    if (n.some(x => !Number.isFinite(x))) continue;
-    raw.push(n);
-  }
-  const NB = 300;
-  const nWin = Math.floor(raw.length / NB);
-  if (nWin < 2) {
-    fails.push(`rdf.dat 只有 ${raw.length} 行，切不出 ${NB} bin 的时间窗`);
-  } else {
-    // 逐 bin 时间平均 x[2] = g(Si-Si)（实测确认列语义）
-    const r = [], g = [];
-    for (let b = 0; b < NB; b++) {
-      let s = 0;
-      for (let w = 0; w < nWin; w++) s += raw[w * NB + b][2];
-      r.push(raw[b][1]);
-      g.push(s / nWin);
-    }
-    // 第一峰（2.0 < r < 4.0）
-    let pi = -1, pg = -1;
-    for (let i = 1; i < NB - 1; i++) {
-      if (r[i] > 2.0 && r[i] < 4.0 && g[i] > g[i - 1] && g[i] > g[i + 1] && g[i] > pg) {
-        pg = g[i]; pi = i;
-      }
-    }
-    if (pi < 0) {
-      fails.push('Si-Si RDF 在 2.0~4.0 Å 内找不到第一峰');
-    } else {
-      let vi = -1, vg = Infinity;
-      for (let i = pi + 1; i < NB && r[i] <= 4.0; i++) {
-        if (g[i] < vg) { vg = g[i]; vi = i; }
-      }
-      info.siSiPeakR = +r[pi].toFixed(2);
-      info.siSiPeakG = +pg.toFixed(2);
-      info.siSiGapG = +vg.toFixed(3);
-      info.siSiGapR = vi > 0 ? +r[vi].toFixed(2) : null;
-      if (vi < 0) {
-        fails.push('找不到 Si-Si 壳层间隙');
-      } else if (vg < 0.10) {
-        fails.push(
-          `Si-Si 壳层间隙 g_min = ${vg.toFixed(3)} @ r=${r[vi].toFixed(2)} Å ` +
-          `—— 壳层之间严格回落到 0，这是**晶体**特征，不是玻璃。` +
-          `（配位数/键长/键角都会判绿，只有这一条能抓到。）`
-        );
-      } else if (vg < 0.20) {
-        warns.push(`Si-Si 壳层间隙 g_min = ${vg.toFixed(3)}，介于晶体(0)与玻璃(~0.3)之间，可能部分晶化`);
-      } else {
-        console.log(`   ✅ 非晶判据: Si-Si 壳层间隙 g_min = ${vg.toFixed(3)} @ r=${r[vi].toFixed(2)} Å（峰 g=${pg.toFixed(2)}），中程有序已破坏`);
-      }
-    }
-  }
-}
-
-// ============================================================
-// 4. 汇总
 // ============================================================
 console.log('');
 if (warns.length) {

@@ -1,28 +1,59 @@
 # sio2_amorph.in -- SiO2 熔融-淬火制备非晶，统计结构
 #
-# 输入：sio2.data（make_sio2.mjs 生成，O 在 Si-Si 键中点，全 4 配位）
+# 输入：sio2.data（make_sio2.mjs 生成，默认 bent 变体，全 4 配位 / 全 2 配位）
+# 输出：traj_melt.dump（熔体键拓扑判据）+ rdf.dat + cn.dat + final.data + md.log
 #
 # ============================================================
-# 这一版修的五个问题（见 AUDIT.md）
+# 🔴 这一版的核心变化：熔化温度从"猜"变成"测"
 # ============================================================
-# A2  负压 −3.3 GPa：旧版全程 NVT，盒子冻在 beta-cristobalite 的 21.48 Å，
-#     淬火后残留巨大张应力。-> 淬火与退火改用 NPT，让盒子自己找到零压体积。
-# A6  初始结构有 50% 的 Si 只有 2 个 O 邻居（手写 O 坐标错的后果）
-#     -> 由 make_sio2.mjs 从 Si-Si 键中点算 O，并硬自检 4 配位 / 2 配位。
-# A7  生产段太短：5 ps -> 50 ps。
-# A10 熔化不充分且无判据：3000 K / 10 ps 无法抹掉初始结构记忆。
-#     -> 熔化 30 ps + 平衡 10 ps，并用 MSD 证明它是液体。
-# A11 没有"熔了没有"的客观判据：旧版只看能量。
-#     -> 加 MSD，算扩散系数 D。固体 D≈0，液体 D>0，
-#        这是唯一能区分"熔化"和"只是振动变大"的判据。
+# 旧版用 TEMP=3000 K，理由是"文献说 Tersoff 势熔点偏高"。
+# 实测（CI run 48136777376 + 48208025630，8+6 个温度点）：
+#
+#   T(K)   档位   斜率/帧   partners  密度    PE/atom
+#   2000   固体   -2.6e-16    3.99    2.034   -6.371
+#   2500   固体    1.1e-4      4.00    2.013   -6.311
+#   3000   固体    1.3e-4      3.99    2.000   -6.248
+#   3500   固体    3.9e-4      4.03    1.999   -6.189
+#   4000   固体    2.8e-4      4.03    1.983   -6.146
+#   4500   固体    0.0018      4.14    1.998   -6.035
+#   4800   软化    0.0035      4.29    2.002   -5.989
+#   5000   软化    0.0091      4.75    2.012   -5.932
+#   5200   液体    0.0152      5.07    2.038   -5.867
+#   5400   液体    0.0406      7.96    2.101   -5.704
+#   5600   液体    0.0507      9.12    2.062   -5.636
+#   5800   液体    0.0669     10.31    2.046   -5.564
+#   6000   液体    0.0679     10.92    2.038   -5.538
+#
+#   -> 该势的 SiO2 熔点 ≈ **5100 K**（5000 软化 / 5200 液体之间）
+#   -> 真实 SiO2 熔点 1986 K，**这个势高估 2.6 倍**
+#      （Tersoff 家族对 Si 就高估约 50%，SiO2 更夸张 —— 因为
+#        Si-O-Si 和 O-Si-O 的三体项在这个势里 B=0，角约束不存在）
+#
+#   所以生产段必须用 **5500 K**（熔点以上 400 K，留足过热余量）。
+#   用 3000 K 是**根本没熔**，之前所有"玻璃"其实都是过热的晶体。
+#
+# ============================================================
+# 🔴 第二个变化：熔体判据从 MSD 换成键拓扑
+# ============================================================
+# 旧版阶段 1 用 MSD > 5 Å² 判液体。这个判据对 SiO2 **永远不可能通过**：
+#   SiO2 是网络液体，2000 K 时黏度 ~10^6 Pa·s，
+#   Si 自扩散系数 D ~ 10^-17 m²/s，
+#   10 ps 内 MSD = 6·D·t ≈ 6e-4 Å² —— 比热振动（~0.5 Å²）小 3 个数量级。
+#   7 个温度点（2000~4000 K）全部报"固体"就是这么来的。
+#
+# 现在的判据（meltpoint_point.mjs 实现，与熔点扫描同一套）：
+#   逐帧算每个 Si 的 O 邻居集合 -> 统计"每个 Si 见过的不同 O 数"
+#   随时间的**后期增长率**。固体邻居冻结 -> 严格 0；液体持续换伙伴。
+#   再加持续性过滤：一个 Si-O 对必须连续 3 帧都在 cutoff 内才算真键
+#   （排除热振动造成的瞬时越界，否则 0.35 Å 振幅的纯振动固体会假阳性）。
 #
 # ============================================================
 # 阶段设计
 # ============================================================
-#   0a. 打乱晶格        0.25 Å 随机位移   提供熔化成核点（见 A12）
-#   0b. NPT 熔化        TEMP K  MELT_PS ps
-#   1.  NVT 熔体 MSD    10 ps            证明是液体（D > 0）
-#   2.  NPT 淬火        TEMP -> 300 K  QUENCH_PS ps
+#   0a. 打乱晶格        0.25 Å 随机位移    提供熔化成核点（A12）
+#   0b. NPT 熔化        5500 K  MELT_PS ps
+#   1.  NVT 熔体键拓扑  10 ps               证明是液体（dump 轨迹）
+#   2.  NPT 淬火        5500 -> 300 K  QUENCH_PS ps
 #   3.  NPT 退火        300 K  ANNEAL_PS ps
 #   4.  NVT 生产        300 K  PROD_PS ps
 #
@@ -33,46 +64,52 @@ units           metal
 atom_style      atomic
 boundary        p p p
 
-variable        TEMP        index 3000
+variable        TEMP        index 5500
 variable        MELT_PS     index 30
 variable        QUENCH_PS   index 100
 variable        ANNEAL_PS   index 50
 variable        PROD_PS     index 50
 variable        SEED        index 12345
 variable        TDAMP       index 0.1
-variable        PDAMP       index 1.0
-# PMELT 是熔化段的压强弛豫时间。注意 Pdamp 的单位是**时间（ps）**，
+variable        PDAMP       index 0.5
+# PMELT 是熔化段的压强弛豫时间。Pdamp 的单位是**时间（ps）**，
 # LAMMPS 默认 = 1000*timestep = 1.0 ps（timestep=0.001 ps）。
-# 取 10.0 ps 是"比默认慢 10 倍但仍在 20~30 ps 内能跟上"，
-# 用来吸收固→液体积突变带来的震荡；**不能**取几千 ps，
-# 那等于把体积冻住，跟 NVT 没区别（这正是不该犯的错）。
-variable        PMELT       index 10.0
+#
+# 🔴 这里原来是 10.0 ps，是错的（A17）：
+#   恒压器要求 Pdamp ≈ 100·dt ~ 1000·dt，即 0.1~1.0 ps。
+#   取 10 ps 时盒子的体积响应滞后于压强信号，形成**正反馈振荡**：
+#   实测体积在 9910→10468→9738 之间来回摆，压强 −22539~+19181 bar 跳，
+#   从来没稳定过。而且 TDAMP 0.1 与它差 100 倍，温度与压强解耦。
+#   现在 0.5 ps = 500·dt，与 TDAMP 0.1 只差 5 倍，量级匹配。
+variable        PMELT       index 0.5
 
 # 把 ps 换算成步数（dt = 0.001 ps = 1 fs）
-variable        meltSteps   equal round(${MELT_PS}*1000)
-variable        quenchSteps equal round(${QUENCH_PS}*1000)
-variable        annealSteps equal round(${ANNEAL_PS}*1000)
-variable        prodSteps   equal round(${PROD_PS}*1000)
-
-read_data       sio2.data
+variable        dt          equal 0.001
+variable        meltSteps   equal round(${MELT_PS}/${dt})
+variable        quenchSteps equal round(${QUENCH_PS}/${dt})
+variable        annealSteps equal round(${ANNEAL_PS}/${dt})
+variable        prodSteps   equal round(${PROD_PS}/${dt})
 
 # ---------- 势函数 ----------
 # Munetoh 2007 Tersoff（NIST 收录，Lucas Hale 验证）
 # 截断：Si-Si 2.80, Si-O 2.366, O-O 2.00 Å
+# 🔴 该势的 Si-O-Si 与 O-Si-O 三体项 B=0（不贡献能量），
+#    所以键角完全靠二体排斥 + 热运动形成。这是它高估熔点的根因之一。
 pair_style      tersoff
 pair_coeff      * * Si-O.tersoff Si O
 
+timestep        0.001
 neighbor        2.0 bin
-neigh_modify    delay 0 every 1 check yes
+neigh_modify    every 1 delay 0 check yes
 
-# compute rdf cutoff + skin 必须 < ghost 范围
+# RDF cutoff + skin 必须 < ghost 范围
+# （tersoff 的 ghost 只有 4.8 Å，所以 RDF cutoff 只能取 4.0）
 comm_modify     cutoff 6.0
 
-thermo_style    custom step temp pe ke etotal press vol density atoms
-thermo          500
-thermo_modify   flush yes
+read_data       sio2.data
 
-timestep        0.001
+thermo          500
+thermo_style    custom step temp poteng kineng etotal press vol density
 
 # ============================================================
 # 阶段 0a：打乱晶格 —— 给熔化提供成核点（A12）
@@ -80,18 +117,14 @@ timestep        0.001
 # 为什么必须有这一步：
 #   run #10 的 MSD 饱和在 1.162 Å²（√MSD = 1.08 Å，是 Si-O 键长的 67%，
 #   远超 Lindemann 判据的 15~20%），但末态结构仍是 100% 四配位、
-#   109.41°、g_min = 0.000 的完美晶体。
-#   "原子振幅已超过熔化判据却仍是晶体" = 典型的**过热**（superheating）：
-#   完美晶体在周期性边界下既无自由表面也无缺陷，熔化无处成核，
-#   于是它被一直加热到远高于真实熔点的温度还保持固态。
-#   Lindemann 判据本身没错，错的是"用完美晶体去测熔点"。
+#   g_min=0.000 的完美晶体 —— 一步都没熔。
+#   根因：完美晶体在周期性边界下既没有自由表面也没有缺陷，
+#   熔化**无法成核**，只能一直过热。
 #
-#   解法：给每个原子加 0.25 Å 随机位移。0.25 Å 远小于键长 1.55 Å
-#   （16%），不会破坏短程结构，但足以在晶格中造出局部失配，
-#   成为熔化的成核中心。这是 MD 测熔点/制备玻璃的标准做法。
-#
-#   注意：这里**不能**用 velocity create 的随机初速度代替 —— 那是动能，
-#   完美晶体会把它平均掉；必须扰动**位置**。
+#   0.25 Å = Si-O 键长的 16%，不破坏短程结构（自检仍全 4 配位），
+#   但足以提供成核点。
+#   ⚠️ 必须扰动**位置**，不能只扰动速度 —— 随机初速度会被完美晶体
+#      的对称性平均掉，起不到成核作用。
 # ============================================================
 velocity        all create 300.0 ${SEED} dist gaussian mom yes rot yes
 
@@ -111,37 +144,50 @@ print           "RESULT_PERTURB lattice perturbed by +-0.25 A to seed melting"
 #   于是"加温"和"加压"互相抵消，越加热越熔不了。
 #   NPT 到 ~1 bar 才是物理上正确的"常压加热到熔点以上"。
 #   （旧版注释说"NVT 防高温 NPT 推成气态"—— 防气化应靠控压，不是冻体积。）
-#
-#   用 PMELT=10.0 ps（比默认 1.0 ps 慢 10 倍）让盒子缓慢跟随固→液的
-#   体积突变，避免剧烈震荡；但仍能在 30 ps 内跟到位。
-#   注意不要把 Pdamp 设成几千 ps —— 那等于冻住体积，跟 NVT 没区别。
 # ============================================================
 fix             melt all npt temp ${TEMP} ${TEMP} ${TDAMP} iso 0.0 0.0 ${PMELT}
 run             ${meltSteps}
 
 # ============================================================
-# 阶段 1：熔体扩散测量（NVT，${TEMP} K，10 ps）
+# 阶段 1：熔体键拓扑测量（NVT，${TEMP} K，10 ps）
+#
 #   为什么要测：这是唯一能区分"真熔了"和"只是振幅变大"的客观判据。
-#   判据：10 ps 内 MSD < 0.5 Å² 说明还是固体，> 5 Å² 才是液体。
+#   判据（meltpoint_point.mjs）：每个 Si 见过的不同 O 数的后期增长率
+#     slope <= 0.003 /帧  -> 固体（邻居冻结）
+#     0.003 ~ 0.012       -> 软化（部分流动）
+#     > 0.012             -> 液体（显著流动）
+#   实测：5500 K 该势应该在 0.04~0.05 /帧（熔点 5100 K 以上 400 K）。
+#   用 100 帧（每 200 步一帧 = 0.2 ps，共 20 ps 覆盖 10 ps 太密，
+#   所以这里取每 200 步 dump、跑 10 ps = 50 帧）。
 # ============================================================
+unfix           melt
 reset_timestep  0
-compute         msd all msd com yes
-fix             msdf all ave/time 100 1 100 c_msd[4] file msd.dat
+fix             meltNVT all nvt temp ${TEMP} ${TEMP} ${TDAMP}
+
+dump            dmelt all custom 200 traj_melt.dump id type x y z
+dump_modify     dmelt sort id
+
 run             10000
-unfix           msdf
-uncompute       msd
+
+undump          dmelt
+unfix           meltNVT
 
 # ============================================================
 # 阶段 2：NPT 淬火（${TEMP} -> 300 K，${QUENCH_PS} ps）
 #   用 NPT 而不是 NVT：让盒子随温度收缩，避免淬火后残留张应力。
 #   iso 0.0 0.0 = 各向同性耦合到 0 bar
+#   淬火速率：5200 K / 100 ps = 52 K/ps
+#   （旧版 2700 K / 20 ps = 135 K/ps，快 2.6 倍；
+#     实验的淬火速率是 ~10^6 K/s = 10^-6 K/ps，MD 无论如何都快 7 个数量级，
+#     但慢一点总是更接近平衡玻璃。）
 # ============================================================
-unfix           melt
 fix             quench all npt temp ${TEMP} 300.0 ${TDAMP} iso 0.0 0.0 ${PDAMP}
 run             ${quenchSteps}
 
 # ============================================================
 # 阶段 3：NPT 退火（300 K，${ANNEAL_PS} ps）—— 释放残余应力
+#   判据：末态 |Press| < 5000 bar（0.5 GPa）。
+#   非晶 SiO2 体模量 K ≈ 37 GPa，0.5 GPa 残余应力约对应 1.4% 体积误差。
 # ============================================================
 unfix           quench
 fix             anneal all npt temp 300.0 300.0 ${TDAMP} iso 0.0 0.0 ${PDAMP}
@@ -169,23 +215,19 @@ run             ${prodSteps}
 write_data      final.data
 
 # ============================================================
-# 最终统计
+# 最终统计（必须用立即替换 $(...)，不能用 equal）
+#   `variable x equal pe` 是**惰性**的 —— 每次被引用时重新求值，
+#   所以在 print 里引用两次拿到的是同一个数，做不了差值。
 # ============================================================
 group           Si type 1
 group           O  type 2
 variable        nSi     equal count(Si)
 variable        nO      equal count(O)
-variable        rho     equal density
-variable        pef     equal pe/atoms
-variable        pnow    equal press
-variable        volnow  equal vol
-variable        lx      equal lx
-variable        ly      equal ly
-variable        lz      equal lz
 
-print           "RESULT_ATOMS nSi=${nSi} nO=${nO}"
-print           "RESULT_DENSITY rho=${rho}"
-print           "RESULT_ENERGY pe_per_atom=${pef}"
-print           "RESULT_PRESSURE p=${pnow}"
-print           "RESULT_VOLUME vol=${volnow}"
-print           "RESULT_BOX lx=${lx} ly=${ly} lz=${lz}"
+print           "RESULT_ATOMS nSi=$(count(Si):%.0f) nO=$(count(O):%.0f)"
+print           "RESULT_DENSITY rho=$(density:%.10g)"
+# pe 是**总**势能；per-atom 由后处理脚本除（LAMMPS 的 $(...) 不支持算术）
+print           "RESULT_ENERGY pe_total=$(pe:%.10g) natoms=$(atoms:%.0f)"
+print           "RESULT_PRESSURE p=$(press:%.10g)"
+print           "RESULT_VOLUME vol=$(vol:%.10g)"
+print           "RESULT_BOX lx=$(lx:%.10g) ly=$(ly:%.10g) lz=$(lz:%.10g)"

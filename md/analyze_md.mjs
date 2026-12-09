@@ -7,9 +7,12 @@
 //   A5: rdf/coordination 解不出来时显式 fail，不再静默通过。
 //   NEW: 直接从 final.data 算键长/键角/配位数分布，比只看 RDF 峰强得多。
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { judgeMeltFromDump, TopologyError } from './topology.mjs';
 
 const out = { rdf: null, coordination: null, bonds: null, angles: null, verdict: [] };
 const fail = (msg) => { out.verdict.push('❌ ' + msg); };
+// 判据文本里的数字要取整，否则报告里全是 0.00912854030501087 这种
+const fmtNum = (x) => (Number.isFinite(x) ? (Math.abs(x) >= 1e-3 ? x.toFixed(4) : x.toExponential(1)) : 'NaN');
 
 // ============================================================
 // 1. 读 LAMMPS data 文件（final.data）
@@ -251,70 +254,6 @@ function analyzeStructure(data, cutoff = 2.0) {
   };
 }
 
-// ============================================================
-// 3b. MSD -> 扩散系数 D（判"到底熔没熔"）
-//
-// 为什么必须有这一步：
-//   旧版（run #6~#9）只看能量和密度，没有任何"熔化了没有"的客观判据。
-//   一个只是振幅变大的固体和一个真液体，在能量/密度上几乎无法区分。
-//   MSD 是唯一能区分的量：固体 MSD 饱和（D≈0），液体 MSD ∝ t（D>0）。
-//
-//   判据用 Einstein 关系：MSD(t) = 6·D·t + offset（3 维）
-//   取 MSD 曲线后 50% 的线性区做最小二乘拟合，斜率 = 6D。
-//
-//   单位：LAMMPS metal 下 MSD 是 Å²，时间步是 fs。
-//         D 换成常用单位 10^-9 m²/s：1 Å²/fs = 1e-20 m² / 1e-15 s = 1e-5 m²/s = 1e4 × 1e-9 m²/s
-//         所以 D[1e-9 m²/s] = D[Å²/fs] × 1e4
-// ============================================================
-function analyzeMSD(path) {
-  if (!existsSync(path)) return null;
-  const lines = readFileSync(path, 'utf8').split('\n');
-  const pts = [];
-  for (const l of lines) {
-    if (/^\s*#/.test(l)) continue;
-    const p = l.trim().split(/\s+/);
-    if (p.length < 2) continue;
-    const t = +p[0], m = +p[1];
-    if (Number.isFinite(t) && Number.isFinite(m)) pts.push([t, m]);
-  }
-  if (pts.length < 10) return null;
-
-  // 后 50% 做线性拟合（前段是弹道区，MSD ∝ t²，不能用来算 D）
-  const i0 = Math.floor(pts.length * 0.5);
-  const seg = pts.slice(i0);
-  const n = seg.length;
-  const sx = seg.reduce((s, q) => s + q[0], 0);
-  const sy = seg.reduce((s, q) => s + q[1], 0);
-  const sxx = seg.reduce((s, q) => s + q[0] * q[0], 0);
-  const sxy = seg.reduce((s, q) => s + q[0] * q[1], 0);
-  const den = n * sxx - sx * sx;
-  if (Math.abs(den) < 1e-12) return null;
-  const slope = (n * sxy - sx * sy) / den;     // Å²/fs
-
-  // 拟合质量 R²
-  const ybar = sy / n;
-  const ssTot = seg.reduce((s, q) => s + (q[1] - ybar) ** 2, 0);
-  const ssRes = seg.reduce((s, q) => s + (q[1] - (slope * q[0] + (sy - slope * sx) / n)) ** 2, 0);
-  const r2 = ssTot > 1e-12 ? 1 - ssRes / ssTot : 1;
-
-  const tStart = pts[0][0], tEnd = pts[pts.length - 1][0];
-  const msdEnd = pts[pts.length - 1][1];
-  const dAngFemt = slope / 6;                  // Å²/fs
-  const dSi = dAngFemt * 1e4;                  // 1e-9 m²/s
-
-  return {
-    nPoints: n,
-    timeSpanPs: +((tEnd - tStart) / 1000).toFixed(1),
-    msdEnd: +msdEnd.toFixed(2),                // Å²
-    slope: +slope.toExponential(3),            // Å²/fs
-    fitR2: +r2.toFixed(4),
-    D_angfs: +dAngFemt.toExponential(3),
-    D_1e9m2s: +dSi.toExponential(3),
-    // 参考文献：液态 SiO2 在 2000~2500 K 附近 D ≈ 1e-9 ~ 1e-8 m²/s 量级；
-    // 固态（玻璃/晶体）D < 1e-12 m²/s，在本模拟的时间尺度上表现为 0。
-    // 所以判据只需要"能不能分辨出 D 明显 > 0"，不追求绝对精度。
-  };
-}
 
 // ============================================================
 // 主流程
@@ -335,25 +274,52 @@ if (!rdf) {
   }
 }
 
-// ---- MSD：判"到底熔没熔" ----
-const msd = analyzeMSD('msd.dat');
-if (!msd) {
-  fail('MSD 解析失败（msd.dat 缺失或点数不足）—— 无法证明体系真的熔化过');
+// ---- 熔化判据：键拓扑（与熔点扫描同一套代码）----
+//
+// 为什么不是 MSD（这是 A18 的核心教训）：
+//   SiO2 是网络液体。2000 K 时黏度 ~10^6 Pa·s，Si 自扩散系数 D ~ 1e-17 m²/s，
+//   10 ps 内 MSD = 6·D·t ≈ 6e-4 Å² —— 比热振动（~0.5 Å²）小 3 个数量级。
+//   旧版用 "MSD > 5 Å²" 判液体，对 SiO2 **永远不可能通过**：
+//   熔点扫描 7 个温度点（2000~4000 K）全部报"固体"就是这么来的。
+//
+//   正确判据是键拓扑交换：固体里 Si 的 4 个 O 邻居冻结；
+//   液体里 Si-O 键不断断裂重组，邻居集合持续变化。
+//   对网络液体灵敏，且不需要原子跑远。
+//   判据本身、阈值、持续性过滤全部在 topology.mjs，与熔点扫描共用一份代码。
+if (!existsSync('traj_melt.dump')) {
+  fail('没有 traj_melt.dump —— 无法证明体系在熔化温度下真的变成液体，' +
+       '后续玻璃结构结论不成立');
 } else {
-  out.msd = msd;
-  // 判据：D 明显大于 0 = 液体。用 msdEnd 与时间跨度一起看，避免拟合噪声误判。
-  // 阈值依据：玻璃态 D < 1e-12 m²/s = 1e-16 Å²/fs，10 ps 内 MSD < 0.001 Å²，
-  // 远低于数值噪声；液体 D ~ 1e-9 m²/s = 1e-13 Å²/fs，10 ps 内 MSD ~ 6 Å²。
-  // 取 0.5 Å² 作为分界，两边各差 3 个数量级以上。
-  if (msd.msdEnd > 5.0 && msd.D_1e9m2s > 0.01) {
-    out.verdict.push(`✅ 熔化判据: ${msd.timeSpanPs} ps 内 MSD 达 ${msd.msdEnd} Å²，` +
-                     `D = ${msd.D_1e9m2s}×10⁻⁹ m²/s（R²=${msd.fitR2}）→ 确认是液体`);
-  } else if (msd.msdEnd > 0.5) {
-    out.verdict.push(`⚠️ 熔化判据: MSD 仅 ${msd.msdEnd} Å²，D = ${msd.D_1e9m2s}×10⁻⁹ m²/s，` +
-                     `扩散偏慢 —— 可能温度不够或时间太短`);
-  } else {
-    fail(`熔化判据: MSD 只有 ${msd.msdEnd} Å²（D=${msd.D_1e9m2s}×10⁻⁹ m²/s），` +
-         `体系根本没熔化，后续玻璃结构无意义`);
+  try {
+    const m = judgeMeltFromDump('traj_melt.dump');
+    out.melt = m;
+    if (m.state === 'liquid') {
+      out.verdict.push(
+        `✅ 熔化判据: ${m.nFrames} 帧内每个 Si 见过的不同 O 数增长率 ${fmtNum(m.growthSlope)} /帧` +
+        `（液体阈值 > ${m.thresholds.liquidMinSlope}），伙伴数 ${m.distinctPartners.toFixed(2)}，` +
+        `键存活 ${(m.bondSurvival * 100).toFixed(0)}% → 确认是液体`
+      );
+    } else if (m.state === 'softening') {
+      out.verdict.push(
+        `⚠️ 熔化判据: 增长率 ${fmtNum(m.growthSlope)} /帧落在软化档 ` +
+        `(${m.thresholds.solidMaxSlope}~${m.thresholds.liquidMinSlope})，` +
+        `伙伴数 ${m.distinctPartners.toFixed(2)} —— 部分流动，熔化不充分`
+      );
+    } else {
+      fail(
+        `熔化判据: 增长率仅 ${fmtNum(m.growthSlope)} /帧（固体阈值 <= ${m.thresholds.solidMaxSlope}），` +
+        `伙伴数 ${m.distinctPartners.toFixed(2)} —— 邻居冻结，体系没熔化，后续玻璃结构无意义`
+      );
+    }
+    if (m.cutoffSensitive) {
+      out.verdict.push(
+        `⚠️ cutoff 敏感性: 扫 ${m.cutoffScan.map(q => q.cutoff).join("/")} Å 时档位翻转 —— ` +
+        `判据不稳，需检查是否有中间态`
+      );
+    }
+  } catch (e) {
+    if (e instanceof TopologyError) fail(`键拓扑判据失败: ${e.message}`);
+    else throw e;
   }
 }
 

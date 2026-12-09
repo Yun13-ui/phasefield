@@ -40,11 +40,18 @@ console.log(`校验 commit: ${sha}\n`);
 // 每个文件 + 必须出现的标记（能证明修复确实在远端）
 const CHECKS = {
   'md/inputs/sio2_amorph.in': ['displace_atoms  all random', 'PMELT       index 10.0'],
-  'md/inputs/melt_scan.in': ['displace_atoms  all random 0.3', 'PDAMP       index 10.0'],
-  'md/meltpoint_point.mjs': ['meltpoint_point'],
-  'md/meltpoint_summary.mjs': ['meltpoint_summary'],
-  'md/analyze_md.mjs': ['siSiShellGap'],
-  'md/verify_md.mjs': ['Si-Si 壳层间隙 g_min'],
+  'md/inputs/melt_scan.in': [
+    'displace_atoms  all random 0.3',
+    'PDAMP       index 0.5',
+    'label           ramp_loop',
+    'dump            dmp all custom 200 traj.dump',
+    'MEAS_PS     index 20',
+  ],
+  'md/meltpoint_point.mjs': ['topology.mjs', 'stateFromSlope', 'growthSlope'],
+  'md/meltpoint_summary.mjs': ['growthSlope', 'softening'],
+  'md/analyze_md.mjs': ['siSiShellGap', 'judgeMeltFromDump', 'traj_melt.dump'],
+  'md/verify_md.mjs': ['Si-Si 壳层间隙 g_min', 'judgeMeltFromDump', 'traj_melt.dump'],
+  'md/topology.mjs': ['judgeMeltFromDump', 'THRESHOLDS', 'PERSIST'],
   '.github/workflows/md-meltpoint.yml': ['md-meltpoint', 'meltpoint_summary'],
   'md/inputs/make_sio2.mjs': ['BOND'],
   'md/inputs/check_crystal.mjs': ['micVec'],
