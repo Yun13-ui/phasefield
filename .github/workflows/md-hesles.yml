@@ -63,7 +63,9 @@ jobs:
 
       - name: Generate SiO2 structure
         working-directory: md
-        run: node inputs/make_sio2.mjs ${{ inputs.cells }} bent
+        # 注意：make_sio2.mjs 把 LAMMPS data 写到 stdout，必须重定向。
+        # 上一版漏了 > sio2.data，导致下一步 check_crystal 报 ENOENT。
+        run: node inputs/make_sio2.mjs ${{ inputs.cells }} bent > sio2.data
 
       - name: Verify initial crystal is perfect
         working-directory: md
