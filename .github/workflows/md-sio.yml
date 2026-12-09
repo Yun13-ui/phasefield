@@ -85,6 +85,17 @@ jobs:
           # 这一关不过，后面"玻璃结构不合格"就无从归因。
           node inputs/check_crystal.mjs sio2.data 1.610
 
+      - name: Lint LAMMPS input
+        run: |
+          # 静态检查（不依赖 LAMMPS 可执行文件）：
+          #   1. 所有 ${VAR} / $x 引用都有 variable 定义
+          #   2. unfix 都有对应的 fix
+          #   3. 指令顺序：read_data -> pair_coeff -> run
+          # 第 3 条是补的 —— 2026-12-09 那次 CI 就是 pair_coeff 写在
+          # read_data 之前，报 "Pair_coeff command before simulation box is defined"，
+          # 而变量检查完全看不出这类错。
+          node inputs/incheck.mjs inputs/sio2_amorph.in
+
       - name: Run MD
         run: |
           lmp -in inputs/sio2_amorph.in \

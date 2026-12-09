@@ -115,7 +115,7 @@ pair_style      tersoff
 pair_coeff      * * Si-O.tersoff Si O
 
 thermo          500
-thermo_style    custom step temp poteng kineng etotal press vol density
+thermo_style    custom step temp pe ke etotal press vol density atoms
 
 # ============================================================
 # 阶段 0a：打乱晶格 —— 给熔化提供成核点（A12）

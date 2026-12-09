@@ -407,8 +407,10 @@ if (existsSync('md.log')) {
   if (am) out.atoms = { nSi: +am[1], nO: +am[2], ratio: +(am[2] / am[1]).toFixed(3) };
   const dm = log.match(/RESULT_DENSITY rho=([\d.]+)/);
   if (dm) out.density = +dm[1];
-  const em = log.match(/RESULT_ENERGY pe_per_atom=(-?[\d.]+)/);
-  if (em) out.pePerAtom = +em[1];
+  // 注意：LAMMPS 的 $(...) 不支持算术，所以 sio2_amorph.in 打印的是
+  // RESULT_ENERGY pe_total=... natoms=...，per-atom 在这里算。
+  const em = log.match(/RESULT_ENERGY pe_total=(-?[\d.eE+-]+) natoms=(\d+)/);
+  if (em) out.pePerAtom = +(Number(em[1]) / Number(em[2])).toFixed(4);
   const pm = log.match(/RESULT_PRESSURE p=(-?[\d.eE+]+)/);
   if (pm) out.pressureBar = +pm[1];
 }
