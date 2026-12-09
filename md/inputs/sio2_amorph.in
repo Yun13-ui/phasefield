@@ -90,14 +90,6 @@ variable        quenchSteps equal round(${QUENCH_PS}/${dt})
 variable        annealSteps equal round(${ANNEAL_PS}/${dt})
 variable        prodSteps   equal round(${PROD_PS}/${dt})
 
-# ---------- 势函数 ----------
-# Munetoh 2007 Tersoff（NIST 收录，Lucas Hale 验证）
-# 截断：Si-Si 2.80, Si-O 2.366, O-O 2.00 Å
-# 🔴 该势的 Si-O-Si 与 O-Si-O 三体项 B=0（不贡献能量），
-#    所以键角完全靠二体排斥 + 热运动形成。这是它高估熔点的根因之一。
-pair_style      tersoff
-pair_coeff      * * Si-O.tersoff Si O
-
 timestep        0.001
 neighbor        2.0 bin
 neigh_modify    every 1 delay 0 check yes
@@ -107,6 +99,20 @@ neigh_modify    every 1 delay 0 check yes
 comm_modify     cutoff 6.0
 
 read_data       sio2.data
+
+# ---------- 势函数 ----------
+# Munetoh 2007 Tersoff（NIST 收录，Lucas Hale 验证）
+# 截断：Si-Si 2.80, Si-O 2.366, O-O 2.00 Å
+# 🔴 该势的 Si-O-Si 与 O-Si-O 三体项 B=0（不贡献能量），
+#    所以键角完全靠二体排斥 + 热运动形成。这是它高估熔点的根因之一。
+#
+# ⚠️ 顺序要求：pair_coeff 必须在 read_data 之后。
+#    pair_style 可以在前面（它只是选势函数类型），
+#    但 pair_coeff 要按类型分配元素参数，需要已知原子类型。
+#    写在 read_data 之前会报：
+#    ERROR: Pair_coeff command before simulation box is defined
+pair_style      tersoff
+pair_coeff      * * Si-O.tersoff Si O
 
 thermo          500
 thermo_style    custom step temp poteng kineng etotal press vol density

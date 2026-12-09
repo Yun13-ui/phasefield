@@ -39,7 +39,7 @@ console.log(`校验 commit: ${sha}\n`);
 
 // 每个文件 + 必须出现的标记（能证明修复确实在远端）
 const CHECKS = {
-  'md/inputs/sio2_amorph.in': ['displace_atoms  all random', 'PMELT       index 10.0'],
+  'md/inputs/sio2_amorph.in': ['displace_atoms  all random', 'PMELT       index 0.5', 'TEMP        index 5500', 'traj_melt.dump'],
   'md/inputs/melt_scan.in': [
     'displace_atoms  all random 0.3',
     'PDAMP       index 0.5',
