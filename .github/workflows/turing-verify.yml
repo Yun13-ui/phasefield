@@ -1,0 +1,44 @@
+name: turing-verify
+
+# Brusselator (Turing) 2D apparatus formal verification.
+# Runs verify/run.mjs: formation / decay / negative controls / repair / memory.
+# Deterministic per seed; results.json is uploaded as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'seeds (comma separated)'
+        default: '1,2,3'
+        required: false
+  push:
+    paths:
+      - 'verify/**'
+      - '.github/workflows/turing-verify.yml'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run verification
+        working-directory: verify
+        run: node run.mjs
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-results
+          path: |
+            verify/results.json
+            verify/run.mjs
+            verify/sim.mjs
+            verify/config.json
+          if-no-files-found: warn
