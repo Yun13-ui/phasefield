@@ -31,6 +31,19 @@ jobs:
         working-directory: verify
         run: node run.mjs
 
+      - name: Independent audit (does not import sim.mjs / run.mjs)
+        working-directory: verify
+        run: node audit.mjs
+
+      - name: Check audit verdicts
+        working-directory: verify
+        run: |
+          node -e '
+            const j = require("./audit-results.json");
+            if (!j.recomputation.allExact) { console.error("recomputation mismatch"); process.exit(1); }
+            console.log("recomputation exact; P0 verdicts:", JSON.stringify(j.verdict));
+          '
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -38,7 +51,9 @@ jobs:
           name: verify-results
           path: |
             verify/results.json
+            verify/audit-results.json
             verify/run.mjs
             verify/sim.mjs
+            verify/audit.mjs
             verify/config.json
           if-no-files-found: warn
