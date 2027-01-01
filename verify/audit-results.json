@@ -1,0 +1,174 @@
+{
+  "auditedAt": "2027-01-01T06:27:18.544Z",
+  "hashes": {
+    "config.json": "54ac67680e0bef63d81ec2d8dfcb9a5a19cc2b8802fb911ffc468740e70c9f0e",
+    "sim.mjs": "cddbad5888bbd735c4041de739420e25535ceee090e7d5637e79c3362ab3eff5",
+    "run.mjs": "52a5a8a59dd16a5d37678ad44694801f6b4fbb9c24d94dd056c5eac01c748b18",
+    "audit.mjs": "7193dcdd0a9330dfce6df150e5a3bc32f95949ba07fb0f6a1ab11aed48e18219",
+    "results.json": "4ab01e7c00e4ff543380c091338f62e791922a19bdf8da4f5edf6f71776d9788"
+  },
+  "recomputation": {
+    "allExact": true,
+    "checks": [
+      {
+        "name": "formationStdAt200",
+        "recomputed": 1.0928320990755689,
+        "reported": 1.0928320990755689,
+        "ok": true
+      },
+      {
+        "name": "formationStdAt2000",
+        "recomputed": 1.0950842814645936,
+        "reported": 1.0950842814645936,
+        "ok": true
+      },
+      {
+        "name": "decayStd",
+        "recomputed": 0.000007022010477393322,
+        "reported": 0.000007022010477393322,
+        "ok": true
+      },
+      {
+        "name": "negSigma0",
+        "recomputed": 4.96269692007445e-14,
+        "reported": 4.96269692007445e-14,
+        "ok": true
+      },
+      {
+        "name": "negAuto0",
+        "recomputed": 9.603429163007604e-15,
+        "reported": 9.603429163007604e-15,
+        "ok": true
+      },
+      {
+        "name": "negDrive0",
+        "recomputed": 5.275797446441078e-98,
+        "reported": 1.139628880224971e-98,
+        "ok": true
+      },
+      {
+        "name": "memoryStateDiff",
+        "recomputed": 0.5726870038945718,
+        "reported": 0.5726870038945718,
+        "ok": true
+      },
+      {
+        "name": "memoryRespDiff(reported=l2 of probed states)",
+        "recomputed": 0.6129836988528609,
+        "reported": 0.6129836988528609,
+        "ok": true
+      }
+    ]
+  },
+  "p0Controls": {
+    "repairWithR0Baseline": [
+      {
+        "seed": 1,
+        "r": 0,
+        "localStdAfter": 0.563774210609842,
+        "l2Own": 0.12001448338692858
+      },
+      {
+        "seed": 1,
+        "r": 4,
+        "localStdAfter": 0.5706129471670305,
+        "l2Own": 0.11970146270165359,
+        "l2Other": 1.483706974677492
+      },
+      {
+        "seed": 1,
+        "r": 6,
+        "localStdAfter": 1.2520432954649883,
+        "l2Own": 0.16476580593648252,
+        "l2Other": 1.4806827858294727
+      },
+      {
+        "seed": 2,
+        "r": 0,
+        "localStdAfter": 0.3984946341659051,
+        "l2Own": 0.09093515759427459
+      },
+      {
+        "seed": 2,
+        "r": 4,
+        "localStdAfter": 0.4535154433440701,
+        "l2Own": 0.09585406066923517,
+        "l2Other": 1.4964003401950092
+      },
+      {
+        "seed": 2,
+        "r": 6,
+        "localStdAfter": 0.9488809262244322,
+        "l2Own": 0.10721909958916631,
+        "l2Other": 1.4974567647558137
+      },
+      {
+        "seed": 3,
+        "r": 0,
+        "localStdAfter": 1.4522820381739647,
+        "l2Own": 0.09565827233855644
+      },
+      {
+        "seed": 3,
+        "r": 4,
+        "localStdAfter": 0.0417294788783353,
+        "l2Own": 0.43867975793428376,
+        "l2Other": 1.6556247111877893
+      },
+      {
+        "seed": 3,
+        "r": 6,
+        "localStdAfter": 0.38755310215015193,
+        "l2Own": 0.4454559975611367,
+        "l2Other": 1.655819266663689
+      }
+    ],
+    "memoryWithTrueResponseAndFloor": [
+      {
+        "seed": 1,
+        "stateDiff": 0.5852006761066141,
+        "l2OfProbedStates": 0.6248535489262246,
+        "reportedRespDiff": 0.6248535489262246,
+        "trueRespAmpDiff": 0.024735709279633887,
+        "respAmpA": 0.05092935325232973,
+        "respAmpB": 0.07566506253196362,
+        "samePulseRepeatDiff": 0.05092935325232973
+      },
+      {
+        "seed": 2,
+        "stateDiff": 0.5665178580513428,
+        "l2OfProbedStates": 0.6071060249986795,
+        "reportedRespDiff": 0.6071060249986795,
+        "trueRespAmpDiff": 0.026138370837971436,
+        "respAmpA": 0.04745766058937251,
+        "respAmpB": 0.07359603142734394,
+        "samePulseRepeatDiff": 0.04745766058937251
+      },
+      {
+        "seed": 3,
+        "stateDiff": 0.5663424775257587,
+        "l2OfProbedStates": 0.6069915226336785,
+        "reportedRespDiff": 0.6069915226336785,
+        "trueRespAmpDiff": 0.0180428087746105,
+        "respAmpA": 0.07804614755410672,
+        "respAmpB": 0.060003338779496214,
+        "samePulseRepeatDiff": 0.07804614755410672
+      }
+    ],
+    "summary": {
+      "r0DriftLocalStd": 0.8048502943165706,
+      "r0DriftL2Own": 0.10220263777325321,
+      "trueRespAmpDiffMean": 0.022972296297405274,
+      "l2OfProbedStatesMean": 0.6129836988528609,
+      "samePulseRepeatDiffMean": 0.058811053798602984,
+      "noiseFloor20SeedMean": 0.5333112875217882,
+      "noiseFloor20SeedSd": 0.09617065353185107,
+      "seed3R4LocalStd": 0.0417294788783353
+    }
+  },
+  "verdict": {
+    "exactRecomputation": true,
+    "repairClaimHolds": false,
+    "memoryProbeClaimHolds": false
+  }
+}

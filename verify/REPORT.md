@@ -65,6 +65,7 @@
 - `.github/workflows/turing-verify.yml` — CI 工作流
 - 远端仓库：https://github.com/Yun13-ui/phasefield
 - `verify/DEBATE.md` — 六立场三轮辩论与 P0/P1/P2 可执行验证规格
+- `verify/audit.mjs` / `verify/audit-results.json` — 独立审计器（不 import sim/run）与复算/三控结果
 
 ## 6. 辩论后的更正（2027-01-01）
 
@@ -74,4 +75,13 @@
 2. **「自修复」须降格**：`L2 自身 0.229 vs 别的种子 1.545` 比的是同一吸引子盆地，属通用耗散弛豫，不是"依赖损伤前历史拓扑"的重建；且 `r=4` 的 seed3 局域 std 仅 0.042（贴近噪声底），被均值 0.609 掩盖；`l2Own` 对标 t=200 而修复已跑到 t=220，缺 `r=0` 伪损伤漂移基线。按新口径（断供＋跨基底移植＋等质量相位打乱对照），Brusselator **全红**，照实记负。
 3. **「记忆（探针）0.613」伪独立**：实际计算的是 `l2(pa.state, pb.state)`，与 `stateDiff=0.573` 同源；真探针响应幅值差 `|respA − respB|` 仅 ≤0.027，且未标噪声底，不能称"可区分历史"或"可读写存储"，只能称可擦滞后。
 
-**共识**：Brusselator 成斑、稳定、关驱动衰减与三个负控承重，证明"判定装置能有辨别力"；但结构↔自身供料闭环不成立、未过无种子/无外供/跨基底的起源门槛。**现在不开工真实硅 0→1 主实验**；先做 P0（独立 `audit.mjs`、r=0/同脉冲重复/无脉冲三控、σ 扫描定噪声底、χ=0、SNR≥5、逐 seed 全过）与物性标定（LSV/C-V/I–V）。完整规格见 `verify/DEBATE.md`。
+### 6.1 独立审计复算结果（2027-01-01 14:27，audit.mjs / audit-results.json）
+
+`verify/audit.mjs` 不 import `sim.mjs` / `run.mjs`，独立重写 PDE、定点、RNG 与度量后逐项复算 `results.json`：
+
+- **8 项复算全过**（`exactRecomputation: true`）：成斑 @t=200/2000、衰减、σ=0、自催化=0、驱动=0、stateDiff、l2OfProbedStates 全部逐位/相对误差内吻合；文件 SHA-256 已固化在 `audit-results.json.hashes`。
+- **补跑 P0 三控结论（两项判据均为负）**：
+  - `r=0` 伪损伤基线：局域 std 均值 **0.805**、L2 自身 **0.102**；而 `r=4` 修复后局域 std 均值仅 0.609、`r=6` 为 0.863 —— **修复后局域 std 不高于无损伤漂移基线**，seed3 r=4 更是只有 **0.0417**。`repairClaimHolds: false`。
+  - 真探针响应幅值差均值 **0.0230**，同脉冲重复差 **0.0588**，20 种子 stateDiff 噪声底均值 **0.533 ± 0.096**；真响应差未超同脉冲重复噪声，且 `l2(pa.state,pb.state)=0.613` 只是两历史状态差的同源重标。`memoryProbeClaimHolds: false`。
+
+**共识**：Brusselator 成斑、稳定、关驱动衰减与三个负控承重，证明"判定装置能有辨别力"；但**独立审计否掉了"自修复"与"记忆可分"两条声称**，结构↔自身供料闭环不成立、未过无种子/无外供/跨基底的起源门槛。**现在不开工真实硅 0→1 主实验**；先做 P0（已落地的独立 `audit.mjs` 与三项对照、待补 σ 扫描/χ=0/SNR≥5/逐 seed 全过、N/dt 收敛）与物性标定（LSV/C-V/I–V）。完整规格见 `verify/DEBATE.md`。
